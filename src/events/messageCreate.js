@@ -39,11 +39,6 @@ export default {
     if (!message.guild || message.author.bot) return;
 
     try {
-      const lyricsMatch = message.content.trim().match(/^(?:b!|\\S+?)lyrics(?:\\s+([\\S]+))?$/i);
-      if (lyricsMatch) {
-        await handleLyricsPrefix(message, client, lyricsMatch[1]?.trim() || '');
-        return;
-      }
       if (await handleMusicPoolPrefix(message, client, { reportErrors: true })) return;
       const configuredPrefix = getCommandPrefix();
       const parsed = parsePrefixCommand(message.content, configuredPrefix)
@@ -51,6 +46,10 @@ export default {
       if (!parsed) return;
 
       let { commandName, args } = parsed;
+      if (commandName === 'lyrics') {
+        await handleLyricsPrefix(message, client, args.join(' ').trim());
+        return;
+      }
       const usedPrefix = message.content.startsWith('b!') ? 'b!' : configuredPrefix;
 
       if (MUSIC_SHORTCUTS.has(commandName)) {
