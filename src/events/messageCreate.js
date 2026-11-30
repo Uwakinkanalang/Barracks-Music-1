@@ -1,4 +1,4 @@
-import { Events } from 'discord.js';
+import { EmbedBuilder, Events } from 'discord.js';
 import { logger } from '../utils/logger.js';
 import { parsePrefixCommand } from '../utils/prefixParser.js';
 import { executePrefixCommand, supportsPrefixExecution } from '../utils/messageAdapter.js';
@@ -10,12 +10,40 @@ const MUSIC_SHORTCUTS = new Set([
   'remove', 'move', 'clear', 'volume', 'leave', '247',
 ]);
 
+async function handleLyricsPrefix(message, client, query) {
+  const player = client.riffy?.players?.get(message.guild.id);
+  const info = player?.current?.info;
+  const title = query || info?.title;
+  const artist = query ? '' : (info?.author || '');
+
+  if (!title) {
+    await message.reply('🎵 Nothing is playing. Use `b!lyrics <song title>` to look up a song.');
+    return;
+  }
+
+  const search = [title, artist].filter(Boolean).join(' ');
+  const url = `https://lrclib.net/search?q=${encodeURIComponent(search)}`;
+  const embed = new EmbedBuilder()
+    .setColor(0x3D7A4A)
+    .setTitle(`🎵 Lyrics: ${title}`)
+    .setDescription(`[Open lyrics search on LRCLIB](<${url}>)`)
+    .setFooter({ text: artist ? `Artist: ${artist}` : 'Barracks Music' });
+
+  await message.reply({ embeds: [embed] });
+}
+
+
 export default {
   name: Events.MessageCreate,
   async execute(message, client) {
     if (!message.guild || message.author.bot) return;
 
     try {
+      const lyricsMatch = message.content.trim().match(/^(?:b!|\\S+?)lyrics(?:\\s+([\\S]+))?$/i);
+      if (lyricsMatch) {
+        await handleLyricsPrefix(message, client, lyricsMatch[1]?.trim() || '');
+        return;
+      }
       if (await handleMusicPoolPrefix(message, client, { reportErrors: true })) return;
       const configuredPrefix = getCommandPrefix();
       const parsed = parsePrefixCommand(message.content, configuredPrefix)
