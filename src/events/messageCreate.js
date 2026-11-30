@@ -3,6 +3,7 @@ import { logger } from '../utils/logger.js';
 import { parsePrefixCommand } from '../utils/prefixParser.js';
 import { executePrefixCommand, supportsPrefixExecution } from '../utils/messageAdapter.js';
 import { getCommandPrefix, isCommandCategoryEnabled } from '../config/bot.js';
+import { handleMusicPoolPrefix } from '../services/music/poolCoordinator.js';
 
 const MUSIC_SHORTCUTS = new Set([
   'pause', 'resume', 'skip', 'stop', 'shuffle', 'loop',
@@ -15,6 +16,7 @@ export default {
     if (!message.guild || message.author.bot) return;
 
     try {
+      if (await handleMusicPoolPrefix(message, client, { reportErrors: true })) return;
       const configuredPrefix = getCommandPrefix();
       const parsed = parsePrefixCommand(message.content, configuredPrefix)
         || (configuredPrefix === 'b!' ? null : parsePrefixCommand(message.content, 'b!'));
