@@ -1,6 +1,6 @@
 import { successEmbed } from '../../utils/embeds.js';
 import { getGuildMusicData } from './playerStore.js';
-import { applyPause, applyResume, getPlayer } from './musicActions.js';
+import { getPlayer } from './musicActions.js';
 
 export async function handleMusicVoiceState(client, oldState, newState) {
     if (!client.riffy) {
@@ -17,35 +17,40 @@ export async function handleMusicVoiceState(client, oldState, newState) {
         return;
     }
 
+    // Only react to changes affecting the channel the music player is connected to.
+    if (oldState.channelId !== player.voiceChannel && newState.channelId !== player.voiceChannel) {
+        return;
+    }
+
     const voiceChannel = client.channels.cache.get(player.voiceChannel);
     if (!voiceChannel) {
         return;
     }
 
-    const guildData = getGuildMusicData(guildId);
+    // Discord's channel member cache reflects the voice-state update. Bots do not
+    // keep the music session alive when everyone has left.
     const humansInChannel = voiceChannel.members.filter((member) => !member.user.bot);
-    const hasUsers = humansInChannel.size > 0;
-
-    if (!hasUsers && !player.paused && player.playing) {
-        guildData.autoPaused = true;
-        await applyPause(client, guildId);
-        if (guildData.playerChannelId) {
-            const channel = client.channels.cache.get(guildData.playerChannelId);
-            if (channel) {
-                channel.send({ embeds: [successEmbed('Paused', 'Voice channel is empty. Music paused until someone joins.')] }).catch(() => null);
-            }
-        }
+    if (humansInChannel.size > 0) {
         return;
     }
 
-    if (hasUsers && guildData.autoPaused && player.paused) {
-        await applyResume(client, guildId);
-        guildData.autoPaused = false;
-        if (guildData.playerChannelId) {
-            const channel = client.channels.cache.get(guildData.playerChannelId);
-            if (channel) {
-                channel.send({ embeds: [successEmbed('Resumed', 'Someone joined the voice channel. Playback resumed.')] }).catch(() => null);
-            }
+    const guildData = getGuildMusicData(guildId);
+    const textChannelId = guildData.playerChannelId || player.textChannel;
+
+    try {
+        player.destroy();
+    } catch {
+        // The player may already have been destroyed by another voice-state event.
+    }
+
+    guildData.autoPaused = false;
+
+    if (textChannelId) {
+        const channel = client.channels.cache.get(textChannelId);
+        if (channel) {
+            channel.send({
+                embeds: [successEmbed('Disconnected', 'Everyone left the voice channel. Barracks Music has left the call.')],
+            }).catch(() => null);
         }
     }
 }
