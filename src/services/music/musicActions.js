@@ -14,6 +14,7 @@ import {
 } from './musicEmbeds.js';
 import { refreshPlayerMessage } from './playerHandler.js';
 import { releaseMusicPoolSession } from './poolCoordinator.js';
+import { fetchPublicSpotifyPlaylist, getSpotifyPlaylistId } from './spotifyPlaylist.js';
 
 const PLAYER_CONNECT_TIMEOUT_MS = 12_000;
 
@@ -213,81 +214,96 @@ export async function joinVoiceChannel(client, interaction) {
 }
 
 export async function playQuery(client, interaction, query) {
-    const { player, guildData } = await ensurePlayer(client, interaction);
+    const { player } = await ensurePlayer(client, interaction);
+    const spotifyPlaylistId = getSpotifyPlaylistId(query);
+    if (spotifyPlaylistId) {
+        const playlist = await fetchPublicSpotifyPlaylist(query);
+        const resolved = new Array(playlist.tracks.length);
+        let nextIndex = 0;
+        const workers = Array.from({ length: Math.min(4, playlist.tracks.length) }, async () => {
+            while (nextIndex < playlist.tracks.length) {
+                const index = nextIndex++;
+                const item = playlist.tracks[index];
+                try {
+                    const result = await client.riffy.resolve({
+                        query: 'ytmsearch:' + item.title + ' ' + item.artist,
+                        requester: interaction.user,
+                    });
+                    const track = result?.tracks?.[0];
+                    if (track && ['search', 'track', 'SEARCH_RESULT', 'TRACK_LOADED'].includes(result.loadType)) {
+                        track.info.requester = interaction.user;
+                        resolved[index] = track;
+                    }
+                } catch {
+                    // Continue if an individual YouTube match is unavailable.
+                }
+            }
+        });
+        await Promise.all(workers);
+        let added = 0;
+        let skipped = 0;
+        for (const track of resolved) {
+            if (!track || isDuplicateTrack(player, track)) { skipped += 1; continue; }
+            player.queue.add(track);
+            added += 1;
+        }
+        if (!added) {
+            throw new TitanBotError('No playable tracks', ErrorTypes.USER_INPUT, 'I could read the Spotify playlist, but could not find playable YouTube matches for its tracks.');
+        }
+        if (!player.playing && !player.paused) await startPlayback(player);
+        return {
+            embed: successEmbed(
+                'Spotify Playlist Added',
+                '**' + playlist.name + '**\nAdded **' + added + '** of **' + playlist.tracks.length + '** tracks.' +
+                (skipped ? '\nSkipped **' + skipped + '** unavailable or duplicate tracks.' : '') +
+                (playlist.truncated ? '\nOnly the first 100 tracks were loaded.' : ''),
+            ),
+        };
+    }
 
-    const result = await client.riffy.resolve({
-        query,
-        requester: interaction.user,
-    });
-
+    const result = await client.riffy.resolve({ query, requester: interaction.user });
     const { loadType, tracks, playlistInfo } = result;
 
     if (loadType === 'playlist' || loadType === 'PLAYLIST_LOADED') {
         let added = 0;
         let skipped = 0;
-
         for (const track of tracks) {
             track.info.requester = interaction.user;
-            if (isDuplicateTrack(player, track)) {
-                skipped += 1;
-                continue;
-            }
+            if (isDuplicateTrack(player, track)) { skipped += 1; continue; }
             player.queue.add(track);
             added += 1;
         }
-
-        if (!player.playing && !player.paused) {
-            await startPlayback(player);
-        }
-
+        if (!player.playing && !player.paused) await startPlayback(player);
         return {
             embed: successEmbed(
                 'Playlist Added',
-                `**${playlistInfo?.name || 'Playlist'}**\nAdded ${added} of ${tracks.length} track(s).${skipped ? ` Skipped ${skipped} duplicate(s).` : ''}`,
+                '**' + (playlistInfo?.name || 'Playlist') + '**\nAdded ' + added + ' of ' + tracks.length + ' track(s).' +
+                (skipped ? ' Skipped ' + skipped + ' duplicate(s).' : ''),
             ),
         };
     }
 
-    if (
-        loadType === 'search'
-        || loadType === 'track'
-        || loadType === 'SEARCH_RESULT'
-        || loadType === 'TRACK_LOADED'
-    ) {
+    if (['search', 'track', 'SEARCH_RESULT', 'TRACK_LOADED'].includes(loadType)) {
         const track = tracks?.[0];
-        if (!track) {
-            throw new TitanBotError('No results', ErrorTypes.USER_INPUT, 'No results found for that query.');
-        }
-
+        if (!track) throw new TitanBotError('No results', ErrorTypes.USER_INPUT, 'No results found for that query.');
         if (isDuplicateTrack(player, track)) {
-            throw new TitanBotError(
-                'Duplicate track',
-                ErrorTypes.USER_INPUT,
-                `**${track.info.title}** is already in the queue or playing.`,
-            );
+            throw new TitanBotError('Duplicate track', ErrorTypes.USER_INPUT, '**' + track.info.title + '** is already in the queue or playing.');
         }
-
         track.info.requester = interaction.user;
-
         const willPlayNow = !player.playing && !player.paused;
         player.queue.add(track);
         const queuePosition = player.queue.length;
-
-        if (willPlayNow) {
-            await startPlayback(player);
-        }
-
+        if (willPlayNow) await startPlayback(player);
         return {
             embed: successEmbed(
                 willPlayNow ? 'Now Playing' : 'Track Added',
                 willPlayNow
-                    ? `**${track.info.title}**\n${track.info.author}`
-                    : `**${track.info.title}**\n${track.info.author}\nPosition: #${queuePosition} in queue`,
+                    ? '**' + track.info.title + '**\n' + track.info.author
+                    : '**' + track.info.title + '**\n' + track.info.author + '\nPosition: #' + queuePosition + ' in queue',
             ),
         };
     }
-
-    throw new TitanBotError('No results', ErrorTypes.USER_INPUT, `No results found. (loadType: ${loadType})`);
+    throw new TitanBotError('No results', ErrorTypes.USER_INPUT, 'No results found. (loadType: ' + loadType + ')');
 }
 
 export async function skipTrack(client, interaction) {
