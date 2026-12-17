@@ -53,7 +53,7 @@ class BarracksMusic extends Client {
 
   async startWebServer() {
     const app = express();
-    await registerMusicWeb(app);
+    await registerMusicWeb(app, this);
     app.get('/', (_req, res) => res.sendFile(new URL('../web/public/index.html', import.meta.url).pathname));
     app.get('/health', (_req, res) => res.json({
       status: 'healthy',
