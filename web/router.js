@@ -59,6 +59,29 @@ function requireConfig(res) {
   return true;
 }
 
+async function canManageGuild(accessToken, guildId) {
+  const response = await fetch('https://discord.com/api/users/@me/guilds', { headers: { Authorization: 'Bearer ' + accessToken } });
+  if (!response.ok) return false;
+  const guilds = await response.json();
+  const guild = guilds.find(item => item.id === guildId);
+  try { return Boolean(guild && (BigInt(guild.permissions || '0') & 0x20n) === 0x20n); } catch { return false; }
+}
+function botApiBase(bot) {
+  if (bot === 'bbot') return (process.env.BOT_API_BASE_URL || 'https://barracks-bot-production-97626ceb.up.railway.app').replace(/\\/$/, '');
+  return 'http://127.0.0.1:' + (process.env.PORT || 3000);
+}
+async function callBotApi(bot, endpoint, options = {}) {
+  const secret = process.env.MUSIC_WEB_API_SECRET || '';
+  if (!secret) throw new Error('Music control API is not configured yet.');
+  const response = await fetch(botApiBase(bot) + endpoint, {
+    ...options,
+    headers: { Authorization: 'Bearer ' + secret, 'Content-Type': 'application/json', ...(options.headers || {}) },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || 'The selected music bot could not complete that request.');
+  return data;
+}
+
 export async function registerMusicWeb(app, client) {
 app.use(express.json({ limit: '256kb' }));
 registerMusicControlRoutes(app, client);
@@ -138,6 +161,34 @@ app.get('/api/guilds', auth, async (req,res,next) => {
     if(!r.ok) return res.status(502).json({error:'Could not load your Discord servers.'});
     res.json(guilds.filter(g => (BigInt(g.permissions) & 0x20n) === 0x20n).map(g=>({id:g.id,name:g.name,icon:g.icon})));
   } catch(e){next(e);}
+});
+app.get('/api/player/channels', auth, async (req,res,next) => {
+  try {
+    const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
+    const guildId = String(req.query.guildId || '');
+    if (!/^\\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
+    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
+    res.json(await callBotApi(bot, '/internal/music/channels?guildId=' + encodeURIComponent(guildId)));
+  } catch(e) { next(e); }
+});
+app.get('/api/player/state', auth, async (req,res,next) => {
+  try {
+    const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
+    const guildId = String(req.query.guildId || '');
+    if (!/^\\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
+    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
+    res.json(await callBotApi(bot, '/internal/music/state?guildId=' + encodeURIComponent(guildId)));
+  } catch(e) { next(e); }
+});
+app.post('/api/player/control', auth, async (req,res,next) => {
+  try {
+    const bot = req.body?.bot === 'bbot' ? 'bbot' : 'music';
+    const guildId = String(req.body?.guildId || '');
+    if (!/^\\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
+    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
+    const result = await callBotApi(bot, '/internal/music/control', { method: 'POST', body: JSON.stringify({ ...req.body, guildId, userId: req.user.discord_id }) });
+    res.json(result);
+  } catch(e) { next(e); }
 });
 app.get('/api/playlists', auth, async (req,res,next) => {
   try {
