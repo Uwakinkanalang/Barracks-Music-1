@@ -1,0 +1,185 @@
+import pg from 'pg';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import express from 'express';
+import { fileURLToPath } from 'node:url';
+
+const { Pool } = pg;
+const here = path.dirname(fileURLToPath(import.meta.url));
+const pool = new Pool({ connectionString: process.env.MUSIC_POOL_DATABASE_URL || process.env.DATABASE_URL, max: 5, ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : undefined });
+const clientId = process.env.DISCORD_OAUTH_CLIENT_ID || process.env.CLIENT_ID;
+const clientSecret = process.env.DISCORD_OAUTH_CLIENT_SECRET;
+const sessionSecret = process.env.WEB_SESSION_SECRET;
+const baseUrl = process.env.WEB_BASE_URL || '';
+const cookieName = 'barracks_music_session';
+
+app.disable('x-powered-by');
+
+function sign(value) {
+  return crypto.createHmac('sha256', sessionSecret).update(value).digest('hex');
+}
+function safeEqual(a, b) {
+  const aa = Buffer.from(String(a || ''));
+  const bb = Buffer.from(String(b || ''));
+  return aa.length === bb.length && crypto.timingSafeEqual(aa, bb);
+}
+function cookie(req) {
+  const raw = req.headers.cookie || '';
+  const entry = raw.split(';').map(v => v.trim()).find(v => v.startsWith(cookieName + '='));
+  if (!entry) return null;
+  const [id, sig] = decodeURIComponent(entry.slice(cookieName.length + 1)).split('.');
+  return id && safeEqual(sign(id), sig) ? id : null;
+}
+function setCookie(res, id) {
+  const value = encodeURIComponent(id + '.' + sign(id));
+  res.setHeader('Set-Cookie', cookieName + '=' + value + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000');
+}
+function clearCookie(res) {
+  res.setHeader('Set-Cookie', cookieName + '=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+}
+async function auth(req, res, next) {
+  try {
+    const id = cookie(req);
+    if (!id) return res.status(401).json({ error: 'Please sign in with Discord.' });
+    const result = await pool.query(`SELECT s.discord_access_token, u.discord_id, u.username, u.global_name, u.avatar
+      FROM barracks_music_sessions s JOIN barracks_music_users u ON u.discord_id=s.discord_id
+      WHERE s.session_id=$1 AND s.expires_at > NOW()`, [id]);
+    if (!result.rowCount) return res.status(401).json({ error: 'Your session expired. Please sign in again.' });
+    req.user = result.rows[0];
+    req.sessionId = id;
+    next();
+  } catch (error) { next(error); }
+}
+function requireConfig(res) {
+  const missing = [];
+  if (!clientId) missing.push('CLIENT_ID');
+  if (!clientSecret) missing.push('DISCORD_OAUTH_CLIENT_SECRET');
+  if (!sessionSecret) missing.push('WEB_SESSION_SECRET');
+  if (!process.env.MUSIC_POOL_DATABASE_URL && !process.env.DATABASE_URL) missing.push('MUSIC_POOL_DATABASE_URL');
+  if (missing.length) { res.status(503).json({ error: 'Website setup is incomplete.', missing }); return false; }
+  return true;
+}
+
+export async function registerMusicWeb(app) {
+app.use(express.json({ limit: '256kb' }));
+app.use(express.static(path.join(here, 'public'), { etag: true, maxAge: '1h' }));
+await pool.query(`
+CREATE TABLE IF NOT EXISTS barracks_music_users (
+  discord_id TEXT PRIMARY KEY, username TEXT NOT NULL, global_name TEXT, avatar TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS barracks_music_sessions (
+  session_id TEXT PRIMARY KEY, discord_id TEXT NOT NULL REFERENCES barracks_music_users(discord_id) ON DELETE CASCADE,
+  discord_access_token TEXT NOT NULL, discord_refresh_token TEXT, expires_at TIMESTAMPTZ NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS barracks_music_sessions_expiry_idx ON barracks_music_sessions(expires_at);
+CREATE TABLE IF NOT EXISTS barracks_music_playlists (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), owner_discord_id TEXT NOT NULL REFERENCES barracks_music_users(discord_id) ON DELETE CASCADE,
+  name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','public')),
+  cover_url TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE TABLE IF NOT EXISTS barracks_music_playlist_tracks (
+  playlist_id UUID NOT NULL REFERENCES barracks_music_playlists(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', source_url TEXT, artwork_url TEXT,
+  duration_ms BIGINT, added_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), PRIMARY KEY (playlist_id, position)
+);
+CREATE TABLE IF NOT EXISTS barracks_music_likes (
+  discord_id TEXT NOT NULL REFERENCES barracks_music_users(discord_id) ON DELETE CASCADE,
+  source_url TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', artwork_url TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (discord_id, source_url)
+);
+`);
+
+app.get('/health', async (_req, res) => {
+  try { await pool.query('SELECT 1'); res.json({ status: 'healthy', database: true }); }
+  catch { res.status(503).json({ status: 'unhealthy', database: false }); }
+});
+app.get('/api/config', (_req, res) => res.json({ brand: 'Barracks Music', loginConfigured: Boolean(clientId && clientSecret && sessionSecret) }));
+app.get('/auth/discord', (req, res) => {
+  if (!requireConfig(res)) return;
+  const state = crypto.randomBytes(24).toString('hex');
+  res.setHeader('Set-Cookie', 'barracks_music_oauth_state=' + state + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600');
+  const redirectUri = baseUrl ? baseUrl.replace(/\/$/, '') + '/auth/discord/callback' : req.protocol + '://' + req.get('host') + '/auth/discord/callback';
+  const url = new URL('https://discord.com/oauth2/authorize');
+  url.searchParams.set('client_id', clientId); url.searchParams.set('response_type', 'code');
+  url.searchParams.set('redirect_uri', redirectUri); url.searchParams.set('scope', 'identify guilds');
+  url.searchParams.set('state', state);
+  res.redirect(url.toString());
+});
+app.get('/auth/discord/callback', async (req, res, next) => {
+  try {
+    if (!requireConfig(res)) return;
+    const stateCookie = (req.headers.cookie || '').split(';').map(v=>v.trim()).find(v=>v.startsWith('barracks_music_oauth_state='))?.split('=')[1];
+    if (!req.query.code || !stateCookie || !safeEqual(stateCookie, req.query.state)) return res.status(400).send('Discord sign-in could not be verified. Please try again.');
+    const redirectUri = baseUrl ? baseUrl.replace(/\/$/, '') + '/auth/discord/callback' : req.protocol + '://' + req.get('host') + '/auth/discord/callback';
+    const tokenResponse = await fetch('https://discord.com/api/oauth2/token', { method:'POST', headers:{'Content-Type':'application/x-www-form-urlencoded'}, body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,grant_type:'authorization_code',code:String(req.query.code),redirect_uri:redirectUri}) });
+    const token = await tokenResponse.json();
+    if (!tokenResponse.ok) return res.status(502).send('Discord sign-in failed. Check the OAuth redirect URL and application secret.');
+    const userResponse = await fetch('https://discord.com/api/users/@me', { headers:{Authorization:'Bearer '+token.access_token} });
+    const user = await userResponse.json();
+    if (!userResponse.ok || !user.id) return res.status(502).send('Could not read your Discord profile.');
+    await pool.query(`INSERT INTO barracks_music_users(discord_id,username,global_name,avatar) VALUES($1,$2,$3,$4)
+      ON CONFLICT(discord_id) DO UPDATE SET username=EXCLUDED.username,global_name=EXCLUDED.global_name,avatar=EXCLUDED.avatar,updated_at=NOW()`,
+      [user.id,user.username,user.global_name || null,user.avatar || null]);
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    await pool.query('INSERT INTO barracks_music_sessions(session_id,discord_id,discord_access_token,discord_refresh_token,expires_at) VALUES($1,$2,$3,$4,NOW()+($5 * INTERVAL \'1 second\'))',
+      [sessionId,user.id,token.access_token,token.refresh_token || null,Number(token.expires_in || 604800)]);
+    setCookie(res,sessionId);
+    res.redirect('/');
+  } catch(error) { next(error); }
+});
+app.post('/auth/logout', auth, async (req,res,next) => {
+  try { await pool.query('DELETE FROM barracks_music_sessions WHERE session_id=$1',[req.sessionId]); clearCookie(res); res.json({ok:true}); } catch(e){next(e);}
+});
+app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null }));
+app.get('/api/guilds', auth, async (req,res,next) => {
+  try {
+    const r=await fetch('https://discord.com/api/users/@me/guilds',{headers:{Authorization:'Bearer '+req.user.discord_access_token}});
+    const guilds=await r.json();
+    if(!r.ok) return res.status(502).json({error:'Could not load your Discord servers.'});
+    res.json(guilds.filter(g => (BigInt(g.permissions) & 0x20n) === 0x20n).map(g=>({id:g.id,name:g.name,icon:g.icon})));
+  } catch(e){next(e);}
+});
+app.get('/api/playlists', auth, async (req,res,next) => {
+  try {
+    const r=await pool.query(`SELECT p.id,p.name,p.description,p.visibility,p.cover_url,p.created_at,COUNT(t.position)::int AS track_count
+      FROM barracks_music_playlists p LEFT JOIN barracks_music_playlist_tracks t ON t.playlist_id=p.id
+      WHERE p.owner_discord_id=$1 OR p.visibility='public' GROUP BY p.id ORDER BY p.updated_at DESC`,[req.user.discord_id]);
+    res.json(r.rows);
+  } catch(e){next(e);}
+});
+app.post('/api/playlists', auth, async (req,res,next) => {
+  try {
+    const name=String(req.body?.name||'').trim().slice(0,80);
+    if(!name) return res.status(400).json({error:'Enter a playlist name.'});
+    const r=await pool.query('INSERT INTO barracks_music_playlists(owner_discord_id,name,description,visibility) VALUES($1,$2,$3,$4) RETURNING *',
+      [req.user.discord_id,name,String(req.body.description||'').slice(0,500),req.body.visibility==='public'?'public':'private']);
+    res.status(201).json(r.rows[0]);
+  } catch(e){next(e);}
+});
+app.get('/api/playlists/:id', auth, async (req,res,next) => {
+  try {
+    const r=await pool.query(`SELECT p.*,COALESCE(json_agg(json_build_object('position',t.position,'title',t.title,'artist',t.artist,'source_url',t.source_url,'artwork_url',t.artwork_url,'duration_ms',t.duration_ms) ORDER BY t.position) FILTER (WHERE t.position IS NOT NULL),'[]') AS tracks
+      FROM barracks_music_playlists p LEFT JOIN barracks_music_playlist_tracks t ON t.playlist_id=p.id
+      WHERE p.id=$1 AND (p.owner_discord_id=$2 OR p.visibility='public') GROUP BY p.id`,[req.params.id,req.user.discord_id]);
+    if(!r.rowCount) return res.status(404).json({error:'Playlist not found.'});
+    res.json(r.rows[0]);
+  } catch(e){next(e);}
+});
+app.post('/api/playlists/:id/tracks', auth, async (req,res,next) => {
+  try {
+    const playlist=await pool.query('SELECT id FROM barracks_music_playlists WHERE id=$1 AND owner_discord_id=$2',[req.params.id,req.user.discord_id]);
+    if(!playlist.rowCount) return res.status(404).json({error:'Playlist not found.'});
+    const title=String(req.body?.title||'').trim().slice(0,200);
+    const source=String(req.body?.source_url||'').trim().slice(0,1000);
+    if(!title||!source) return res.status(400).json({error:'Track title and source URL are required.'});
+    const position=await pool.query('SELECT COALESCE(MAX(position),0)+1 AS next FROM barracks_music_playlist_tracks WHERE playlist_id=$1',[req.params.id]);
+    const r=await pool.query('INSERT INTO barracks_music_playlist_tracks(playlist_id,position,title,artist,source_url,artwork_url,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+      [req.params.id,position.rows[0].next,title,String(req.body.artist||'').slice(0,200),source,String(req.body.artwork_url||'').slice(0,1000),Number(req.body.duration_ms)||null]);
+    res.status(201).json(r.rows[0]);
+  } catch(e){next(e);}
+});
+app.delete('/api/playlists/:id', auth, async (req,res,next) => {
+  try { const r=await pool.query('DELETE FROM barracks_music_playlists WHERE id=$1 AND owner_discord_id=$2 RETURNING id',[req.params.id,req.user.discord_id]); if(!r.rowCount)return res.status(404).json({error:'Playlist not found.'}); res.json({ok:true}); } catch(e){next(e);}
+});
+app.use((error,_req,res,_next)=>{ console.error('[Barracks Music Web]',error); res.status(500).json({error:'Something went wrong. Please try again.'}); });
+}
