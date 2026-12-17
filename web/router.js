@@ -4,6 +4,7 @@ import path from 'node:path';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
 import { registerMusicControlRoutes } from '../src/services/music/webControl.js';
+import { fetchPublicSpotifyPlaylist } from '../src/services/music/spotifyPlaylist.js';
 
 const { Pool } = pg;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -40,7 +41,7 @@ async function auth(req, res, next) {
   try {
     const id = cookie(req);
     if (!id) return res.status(401).json({ error: 'Please sign in with Discord.' });
-    const result = await pool.query(`SELECT s.discord_access_token, s.discord_refresh_token, s.expires_at, u.discord_id, u.username, u.global_name, u.avatar
+    const result = await pool.query(`SELECT s.discord_access_token, s.discord_refresh_token, s.expires_at, u.discord_id, u.username, u.global_name, u.avatar, u.created_at
       FROM barracks_music_sessions s JOIN barracks_music_users u ON u.discord_id=s.discord_id
       WHERE s.session_id=$1 AND s.expires_at > NOW()`, [id]);
     if (!result.rowCount) return res.status(401).json({ error: 'Your session expired. Please sign in again.' });
@@ -174,7 +175,7 @@ app.get('/auth/discord', (req, res) => {
   const redirectUri = baseUrl ? baseUrl.replace(/\/$/, '') + '/auth/discord/callback' : req.protocol + '://' + req.get('host') + '/auth/discord/callback';
   const url = new URL('https://discord.com/oauth2/authorize');
   url.searchParams.set('client_id', clientId); url.searchParams.set('response_type', 'code');
-  url.searchParams.set('redirect_uri', redirectUri); url.searchParams.set('scope', 'identify guilds');
+  url.searchParams.set('redirect_uri', redirectUri); url.searchParams.set('scope', 'identify guilds connections');
   url.searchParams.set('state', state);
   res.redirect(url.toString());
 });
@@ -222,7 +223,7 @@ app.get('/api/music/search', async (req,res,next) => {
     })));
   } catch(error) { next(error); }
 });
-app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null }));
+app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null, createdAt:req.user.created_at }));
 app.get('/api/guilds', auth, async (req,res,next) => {
   try {
     const guilds=await fetchUserGuilds(req);
@@ -386,6 +387,53 @@ app.get('/api/lyrics', auth, async (req,res,next) => {
     }
     res.json(found||{synced:null,plain:null});
   } catch(e){ res.status(502).json({error:'Lyrics are temporarily unavailable.'}); }
+});
+
+// ---- Spotify (linked through Discord Connections) ----
+let spotifyAppToken = null;
+async function spotifyAppAccessToken() {
+  const id = process.env.SPOTIFY_CLIENT_ID, secret = process.env.SPOTIFY_CLIENT_SECRET;
+  if (!id || !secret) return null;
+  if (spotifyAppToken && spotifyAppToken.expires > Date.now() + 30000) return spotifyAppToken.value;
+  const r = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + Buffer.from(id + ':' + secret).toString('base64') },
+    body: 'grant_type=client_credentials', signal: AbortSignal.timeout(8000)
+  });
+  if (!r.ok) return null;
+  const d = await r.json();
+  spotifyAppToken = { value: d.access_token, expires: Date.now() + (d.expires_in || 3600) * 1000 };
+  return spotifyAppToken.value;
+}
+async function discordSpotifyConnection(req) {
+  const r = await fetch('https://discord.com/api/users/@me/connections', { headers: { Authorization: 'Bearer ' + req.user.discord_access_token }, signal: AbortSignal.timeout(8000) });
+  if (r.status === 401 || r.status === 403) return { needsRelogin: true };
+  if (!r.ok) throw new Error('Discord connections lookup failed.');
+  const list = await r.json();
+  const c = list.find(x => x.type === 'spotify');
+  return c ? { connected: true, id: c.id, name: c.name, visible: c.visibility === 1, url: 'https://open.spotify.com/user/' + encodeURIComponent(c.id) } : { connected: false };
+}
+app.get('/api/spotify/status', auth, async (req,res) => {
+  try { res.json(await discordSpotifyConnection(req)); }
+  catch { res.status(502).json({ error: 'Could not check your Spotify connection right now.' }); }
+});
+app.get('/api/spotify/playlists', auth, async (req,res) => {
+  try {
+    const c = await discordSpotifyConnection(req);
+    if (!c.connected) return res.json({ playlists: [], connected: false });
+    const token = await spotifyAppAccessToken();
+    if (!token) return res.json({ playlists: [], needsCredentials: true });
+    const r = await fetch('https://api.spotify.com/v1/users/' + encodeURIComponent(c.id) + '/playlists?limit=50', { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
+    if (!r.ok) return res.json({ playlists: [], error: 'Spotify did not return your playlists (HTTP ' + r.status + '). Make sure they are public.' });
+    const d = await r.json();
+    res.json({ playlists: (d.items || []).filter(Boolean).map(p => ({ id: p.id, name: p.name, image: p.images?.[0]?.url || null, tracks: p.tracks?.total ?? null, url: p.external_urls?.spotify || ('https://open.spotify.com/playlist/' + p.id) })) });
+  } catch { res.status(502).json({ error: 'Could not load Spotify playlists right now.' }); }
+});
+app.get('/api/spotify/playlist', auth, async (req,res) => {
+  try {
+    const data = await fetchPublicSpotifyPlaylist(String(req.query.url || ''));
+    if (!data) return res.status(400).json({ error: 'Paste a Spotify playlist link (open.spotify.com/playlist/...).' });
+    res.json(data);
+  } catch (e) { res.status(400).json({ error: e.message || 'Could not read that Spotify playlist.' }); }
 });
 app.use((error,_req,res,_next)=>{ console.error('[Barracks Music Web]',error); res.status(500).json({error:'Something went wrong. Please try again.'}); });
 }
