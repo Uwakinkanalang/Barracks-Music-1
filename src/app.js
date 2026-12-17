@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { Client, Collection, GatewayIntentBits } from 'discord.js';
 import { REST } from '@discordjs/rest';
 import express from 'express';
+import { registerMusicWeb } from '../web/router.js';
 import config from './config/application.js';
 import { logger, startupLog, shutdownLog } from './utils/logger.js';
 import { loadCommands, registerCommands as registerSlashCommands } from './handlers/loaders/commandLoader.js';
@@ -34,7 +35,7 @@ class BarracksMusic extends Client {
       await this.loadMusicInteractions();
       await this.loadEvents();
       initializeMusic(this);
-      this.startWebServer();
+      await this.startWebServer();
       await this.login(this.config.bot.token);
       await registerSlashCommands(this, { clientId: this.config.bot.clientId });
       startupLog(`ONLINE | ${this.commands.size} music commands loaded`);
@@ -50,9 +51,10 @@ class BarracksMusic extends Client {
     startupLog(`Loaded ${this.buttons.size} music buttons`);
   }
 
-  startWebServer() {
+  async startWebServer() {
     const app = express();
-    app.get('/', (_req, res) => res.json({ name: 'Barracks Music', status: 'online' }));
+    await registerMusicWeb(app);
+    app.get('/', (_req, res) => res.sendFile(new URL('../web/public/index.html', import.meta.url).pathname));
     app.get('/health', (_req, res) => res.json({
       status: 'healthy',
       uptime: process.uptime(),
