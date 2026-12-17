@@ -41,23 +41,28 @@ export function initializeMusic(client) {
 
     setupPlayerHandler(client);
 
-    // Riffy's documented discord.js integration consumes the complete raw Gateway packet.
-    client.on('raw', (packet) => {
-        if (![GatewayDispatchEvents.VoiceStateUpdate, GatewayDispatchEvents.VoiceServerUpdate].includes(packet?.t)) {
-            return;
-        }
+    // discord.js v14 exposes raw Gateway dispatches on client.ws using
+    // the dispatch name, and supplies the dispatch data (not the full packet).
+    // Riffy expects the complete { t, d } Gateway packet.
+    for (const eventName of [
+        GatewayDispatchEvents.VoiceStateUpdate,
+        GatewayDispatchEvents.VoiceServerUpdate,
+    ]) {
+        client.ws.on(eventName, (data, shardId) => {
+            const packet = { t: eventName, d: data };
+            const guildId = data?.guild_id;
 
-        const guildId = packet.d?.guild_id;
-        if (!guildId) {
-            logger.warn(`Received Discord ${packet.t} without a guild_id; voice packet was not forwarded.`);
-            return;
-        }
+            if (!guildId) {
+                logger.warn(`Received Discord ${eventName} without a guild_id on shard ${shardId}; voice packet was not forwarded.`);
+                return;
+            }
 
-        logger.info(`Forwarding Discord ${packet.t} for guild ${guildId} to Riffy.`);
-        Promise.resolve(client.riffy.updateVoiceState(packet)).catch((error) => {
-            logger.error(`Failed to forward Discord ${packet.t} for guild ${guildId} to Riffy:`, error);
+            logger.info(`Forwarding Discord ${eventName} for guild ${guildId} from shard ${shardId} to Riffy.`);
+            Promise.resolve(client.riffy.updateVoiceState(packet)).catch((error) => {
+                logger.error(`Failed to forward Discord ${eventName} for guild ${guildId} to Riffy:`, error);
+            });
         });
-    });
+    }
 
     client.riffy.on('nodeConnect', (node) => {
         logger.info(`Lavalink node connected: ${node.name}`);
