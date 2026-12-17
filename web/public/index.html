@@ -129,7 +129,7 @@ h3.s{margin:22px 0 10px}.note{color:var(--mute)}
         <div class="glass card hide" id="live"><div class="item" style="border:0;background:none;padding:0"><div class="big" id="lcv"></div><div class="t"><b id="lt" style="font-size:20px"></b><small id="lg"></small></div><button class="btn sm" id="clear">Clear queue</button></div></div>
         <div class="empty" id="lib-empty"><div class="ic">♪</div><h2>Nothing playing</h2><p>Join a voice channel in Discord and start music with the bot. It shows up here by itself, and you can control it from this page. You can also search below and press Play in Discord.</p></div>
         <div id="results" class="list"></div>
-        <h3 class="s hide" id="qh">Up next</h3><div id="queue" class="list"></div>
+        <div class="bar" style="justify-content:space-between;margin:22px 0 10px"><h3 class="s" id="qh" style="margin:0">Queue · 0 songs</h3><button class="btn sm" id="refreshQueue" type="button">↻ Refresh</button></div><div id="queue" class="list"></div>
       </section>
 
       <section id="v-playlists" class="hide">
@@ -225,7 +225,7 @@ function draw(){
   if(c){$('#lt').textContent=c.title;$('#lg').textContent=c.artist+' · '+(st.paused?'Paused':'Playing')+' · '+$('#guild').selectedOptions[0].textContent;
     $('#lcv').style.backgroundImage=c.artwork?'url('+c.artwork+')':''}
   $('#lib-empty').classList.toggle('hide',!!c||$('#results').children.length>0);
-  var q=(st&&st.queue)||[];$('#qh').classList.toggle('hide',!q.length);
+  var q=(st&&Array.isArray(st.queue)?st.queue:[]);$('#qh').textContent='Queue · '+q.length+' song'+(q.length===1?'':'s');
   $('#queue').innerHTML=q.length?q.map(function(t,i){return'<div class="item">'+(t.artwork?'<img alt="" src="'+esc(t.artwork)+'">':'<div class="ph"></div>')+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><small>'+fmt(t.duration)+'</small><button class="btn sm" data-queue-remove="'+(i+1)+'">Remove</button></div>'}).join(''):'<p class="note">The Discord queue is empty. Search for a song and choose Add to Queue.</p>';
 }
 function bar(){var c=st&&st.current;if(!c||!c.duration){$('#fill').style.width='0';$('#cur').textContent='0:00';return}
@@ -238,6 +238,7 @@ async function control(action,extra){
 }
 $('#queue').onclick=function(e){var b=e.target.closest('[data-queue-remove]');if(!b)return;control('remove',{index:Number(b.dataset.queueRemove)});};
 $('#clear').onclick=function(){control('clear')};
+$('#refreshQueue').onclick=function(){poll();toast('Queue refreshed.')};
 $('#pp').onclick=function(){control(st&&st.paused?'resume':'pause')};
 $('#skip').onclick=function(){control('skip')};$('#shuf').onclick=function(){control('shuffle')};$('#leave').onclick=function(){control('leave')};
 $('#loop').onclick=function(){var n={none:'track',track:'queue',queue:'none'}[(st&&st.loop)||'none'];control('loop',{mode:n})};
