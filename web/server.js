@@ -140,7 +140,7 @@ app.get('/api/guilds', auth, async (req,res,next) => {
     res.json(guilds.filter(g => (BigInt(g.permissions) & 0x20n) === 0x20n).map(g=>({id:g.id,name:g.name,icon:g.icon})));
   } catch(e){next(e);}
 });
-app.get('/api/music/search', auth, async (req,res,next) => {
+app.get('/api/music/search', async (req,res,next) => {
   try {
     const term=String(req.query.q||'').trim().slice(0,100);
     if(!term) return res.json([]);
