@@ -40,7 +40,7 @@ async function auth(req, res, next) {
   try {
     const id = cookie(req);
     if (!id) return res.status(401).json({ error: 'Please sign in with Discord.' });
-    const result = await pool.query(`SELECT s.discord_access_token, u.discord_id, u.username, u.global_name, u.avatar
+    const result = await pool.query(`SELECT s.discord_access_token, s.discord_refresh_token, s.expires_at, u.discord_id, u.username, u.global_name, u.avatar
       FROM barracks_music_sessions s JOIN barracks_music_users u ON u.discord_id=s.discord_id
       WHERE s.session_id=$1 AND s.expires_at > NOW()`, [id]);
     if (!result.rowCount) return res.status(401).json({ error: 'Your session expired. Please sign in again.' });
@@ -59,15 +59,52 @@ function requireConfig(res) {
   return true;
 }
 
-async function fetchUserGuilds(accessToken) {
-  const response = await fetch('https://discord.com/api/users/@me/guilds', { headers: { Authorization: 'Bearer ' + accessToken } });
-  if (!response.ok) return null;
-  return response.json();
+const guildCache = new Map();
+async function refreshDiscordSession(req) {
+  if (!req.user?.discord_refresh_token) return false;
+  const response = await fetch('https://discord.com/api/oauth2/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId,
+      client_secret: clientSecret,
+      grant_type: 'refresh_token',
+      refresh_token: req.user.discord_refresh_token,
+    }),
+  });
+  const token = await response.json().catch(() => ({}));
+  if (!response.ok || !token.access_token) return false;
+  const expiresIn = Math.max(60, Number(token.expires_in || 604800));
+  await pool.query(`UPDATE barracks_music_sessions
+    SET discord_access_token=$2, discord_refresh_token=$3, expires_at=NOW()+($4 * INTERVAL '1 second')
+    WHERE session_id=$1`, [
+      req.sessionId, token.access_token, token.refresh_token || req.user.discord_refresh_token, expiresIn,
+    ]);
+  req.user.discord_access_token = token.access_token;
+  req.user.discord_refresh_token = token.refresh_token || req.user.discord_refresh_token;
+  req.user.expires_at = new Date(Date.now() + expiresIn * 1000);
+  return true;
 }
-// Any member of the server may use the website player. The bot still checks that the person is in the
-// voice channel before it accepts a control, exactly like the buttons in Discord.
-async function canManageGuild(accessToken, guildId) {
-  const guilds = await fetchUserGuilds(accessToken);
+async function fetchUserGuilds(req) {
+  const cached = guildCache.get(req.user.discord_id);
+  if (cached && cached.expiresAt > Date.now()) return cached.guilds;
+  const requestGuilds = () => fetch('https://discord.com/api/users/@me/guilds', {
+    headers: { Authorization: 'Bearer ' + req.user.discord_access_token },
+  });
+  let response = await requestGuilds();
+  if (response.status === 401) {
+    if (!await refreshDiscordSession(req)) return null;
+    response = await requestGuilds();
+  }
+  if (!response.ok) return null;
+  const guilds = await response.json();
+  guildCache.set(req.user.discord_id, { guilds, expiresAt: Date.now() + 10_000 });
+  return guilds;
+}
+// Any member of the selected server may use the website player. Voice-channel membership
+// is verified separately by the bot before it accepts a playback control.
+async function canManageGuild(req, guildId) {
+  const guilds = await fetchUserGuilds(req);
   return Boolean(guilds && guilds.some(item => item.id === guildId));
 }
 function botApiBase(bot) {
@@ -188,7 +225,7 @@ app.get('/api/music/search', async (req,res,next) => {
 app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null }));
 app.get('/api/guilds', auth, async (req,res,next) => {
   try {
-    const guilds=await fetchUserGuilds(req.user.discord_access_token);
+    const guilds=await fetchUserGuilds(req);
     if(!guilds) return res.status(502).json({error:'Could not load your Discord servers.'});
     res.json(guilds.map(g=>({id:g.id,name:g.name,icon:g.icon})));
   } catch(e){next(e);}
@@ -213,7 +250,7 @@ app.get('/api/player/channels', auth, async (req,res,next) => {
     const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.query.guildId || '');
     if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
-    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
+    if (!await canManageGuild(req, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
     res.json(await callBotApi(bot, '/internal/music/channels?guildId=' + encodeURIComponent(guildId)));
   } catch(e) { next(e); }
 });
