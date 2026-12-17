@@ -59,12 +59,16 @@ function requireConfig(res) {
   return true;
 }
 
-async function canManageGuild(accessToken, guildId) {
+async function fetchUserGuilds(accessToken) {
   const response = await fetch('https://discord.com/api/users/@me/guilds', { headers: { Authorization: 'Bearer ' + accessToken } });
-  if (!response.ok) return false;
-  const guilds = await response.json();
-  const guild = guilds.find(item => item.id === guildId);
-  try { return Boolean(guild && (BigInt(guild.permissions || '0') & 0x20n) === 0x20n); } catch { return false; }
+  if (!response.ok) return null;
+  return response.json();
+}
+// Any member of the server may use the website player. The bot still checks that the person is in the
+// voice channel before it accepts a control, exactly like the buttons in Discord.
+async function canManageGuild(accessToken, guildId) {
+  const guilds = await fetchUserGuilds(accessToken);
+  return Boolean(guilds && guilds.some(item => item.id === guildId));
 }
 function botApiBase(bot) {
   if (bot === 'bbot') {
@@ -178,10 +182,24 @@ app.get('/api/music/search', async (req,res,next) => {
 app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null }));
 app.get('/api/guilds', auth, async (req,res,next) => {
   try {
-    const r=await fetch('https://discord.com/api/users/@me/guilds',{headers:{Authorization:'Bearer '+req.user.discord_access_token}});
-    const guilds=await r.json();
-    if(!r.ok) return res.status(502).json({error:'Could not load your Discord servers.'});
-    res.json(guilds.filter(g => (BigInt(g.permissions) & 0x20n) === 0x20n).map(g=>({id:g.id,name:g.name,icon:g.icon})));
+    const guilds=await fetchUserGuilds(req.user.discord_access_token);
+    if(!guilds) return res.status(502).json({error:'Could not load your Discord servers.'});
+    res.json(guilds.map(g=>({id:g.id,name:g.name,icon:g.icon})));
+  } catch(e){next(e);}
+});
+// Finds servers where a bot is playing right now, so the website can attach to a session started in Discord.
+app.get('/api/player/active', auth, async (req,res,next) => {
+  try {
+    const guilds=await fetchUserGuilds(req.user.discord_access_token);
+    if(!guilds) return res.status(502).json({error:'Could not load your Discord servers.'});
+    const found=[];
+    await Promise.all(guilds.slice(0,60).flatMap(g=>['music','bbot'].map(async bot=>{
+      try {
+        const state=await callBotApi(bot,'/internal/music/state?guildId='+encodeURIComponent(g.id));
+        if(state.connected||state.current) found.push({bot,guildId:g.id,guildName:g.name,title:state.current?.title||null,paused:Boolean(state.paused)});
+      } catch {}
+    })));
+    res.json(found);
   } catch(e){next(e);}
 });
 app.get('/api/player/channels', auth, async (req,res,next) => {
@@ -189,7 +207,7 @@ app.get('/api/player/channels', auth, async (req,res,next) => {
     const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.query.guildId || '');
     if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
-    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
+    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
     res.json(await callBotApi(bot, '/internal/music/channels?guildId=' + encodeURIComponent(guildId)));
   } catch(e) { next(e); }
 });
@@ -198,7 +216,7 @@ app.get('/api/player/state', auth, async (req,res,next) => {
     const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.query.guildId || '');
     if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
-    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
+    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
     res.json(await callBotApi(bot, '/internal/music/state?guildId=' + encodeURIComponent(guildId)));
   } catch(e) { next(e); }
 });
@@ -207,7 +225,7 @@ app.post('/api/player/control', auth, async (req,res,next) => {
     const bot = req.body?.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.body?.guildId || '');
     if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
-    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
+    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
     const result = await callBotApi(bot, '/internal/music/control', { method: 'POST', body: JSON.stringify({ ...req.body, guildId, userId: req.user.discord_id }) });
     res.json(result);
   } catch(e) { next(e); }
