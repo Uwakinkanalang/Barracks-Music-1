@@ -166,7 +166,7 @@ app.get('/api/player/channels', auth, async (req,res,next) => {
   try {
     const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.query.guildId || '');
-    if (!/^\\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
+    if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
     if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
     res.json(await callBotApi(bot, '/internal/music/channels?guildId=' + encodeURIComponent(guildId)));
   } catch(e) { next(e); }
@@ -175,7 +175,7 @@ app.get('/api/player/state', auth, async (req,res,next) => {
   try {
     const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.query.guildId || '');
-    if (!/^\\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
+    if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
     if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
     res.json(await callBotApi(bot, '/internal/music/state?guildId=' + encodeURIComponent(guildId)));
   } catch(e) { next(e); }
@@ -184,7 +184,7 @@ app.post('/api/player/control', auth, async (req,res,next) => {
   try {
     const bot = req.body?.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.body?.guildId || '');
-    if (!/^\\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
+    if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
     if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need Manage Server permission to control music from the website.' });
     const result = await callBotApi(bot, '/internal/music/control', { method: 'POST', body: JSON.stringify({ ...req.body, guildId, userId: req.user.discord_id }) });
     res.json(result);
