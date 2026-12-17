@@ -16,15 +16,7 @@ export function initializeMusic(client) {
     client.riffy = new Riffy(client, lavalinkConfig.nodes, {
         send: (payload) => {
             const guildId = payload.d?.guild_id;
-            if (!guildId) {
-                return;
-            }
-
-            const guild = client.guilds.cache.get(guildId);
-            if (guild?.shard) {
-                guild.shard.send(payload);
-                return;
-            }
+            if (!guildId) return;
 
             const shardCount = client.ws.shards.size || 1;
             const shardId = Number((BigInt(guildId) >> 22n) % BigInt(shardCount));
@@ -32,23 +24,25 @@ export function initializeMusic(client) {
         },
         defaultSearchPlatform: lavalinkConfig.defaultSearchPlatform,
         restVersion: lavalinkConfig.restVersion,
-        bypassChecks: {
-            nodeFetchInfo: true,
-        },
+        bypassChecks: { nodeFetchInfo: true },
     });
 
     setupPlayerHandler(client);
 
-    client.on('raw', (packet) => {
-        if (
-            ![
-                GatewayDispatchEvents.VoiceStateUpdate,
-                GatewayDispatchEvents.VoiceServerUpdate,
-            ].includes(packet.t)
-        ) {
-            return;
+    // discord.js 14.26 exposes raw Gateway dispatches on client.ws.
+    // Forward the two voice packets Riffy needs, preserving their packet type.
+    client.ws.on(GatewayDispatchEvents.VoiceStateUpdate, (data) => {
+        if (data?.guild_id) {
+            logger.debug(`Discord voice state received for guild ${data.guild_id}.`);
+            client.riffy.updateVoiceState({ t: GatewayDispatchEvents.VoiceStateUpdate, d: data });
         }
-        client.riffy.updateVoiceState(packet);
+    });
+
+    client.ws.on(GatewayDispatchEvents.VoiceServerUpdate, (data) => {
+        if (data?.guild_id) {
+            logger.debug(`Discord voice server received for guild ${data.guild_id}.`);
+            client.riffy.updateVoiceState({ t: GatewayDispatchEvents.VoiceServerUpdate, d: data });
+        }
     });
 
     client.riffy.on('playerError', (player, error) => {
