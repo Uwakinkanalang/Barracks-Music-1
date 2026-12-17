@@ -29,20 +29,19 @@ export function initializeMusic(client) {
 
     setupPlayerHandler(client);
 
-    // discord.js 14.26 exposes raw Gateway dispatches on client.ws.
-    // Forward the two voice packets Riffy needs, preserving their packet type.
-    client.ws.on(GatewayDispatchEvents.VoiceStateUpdate, (data) => {
-        if (data?.guild_id) {
-            logger.debug(`Discord voice state received for guild ${data.guild_id}.`);
-            client.riffy.updateVoiceState({ t: GatewayDispatchEvents.VoiceStateUpdate, d: data });
-        }
-    });
+    // Riffy expects the original Discord Gateway packet ({ t, d }).
+    // Use discord.js's documented client "raw" event, not reconstructed packets.
+    client.on('raw', (packet) => {
+        if (
+            !packet?.d?.guild_id ||
+            ![
+                GatewayDispatchEvents.VoiceStateUpdate,
+                GatewayDispatchEvents.VoiceServerUpdate,
+            ].includes(packet.t)
+        ) return;
 
-    client.ws.on(GatewayDispatchEvents.VoiceServerUpdate, (data) => {
-        if (data?.guild_id) {
-            logger.debug(`Discord voice server received for guild ${data.guild_id}.`);
-            client.riffy.updateVoiceState({ t: GatewayDispatchEvents.VoiceServerUpdate, d: data });
-        }
+        logger.info(`Forwarding Discord ${packet.t} for guild ${packet.d.guild_id} to Riffy.`);
+        client.riffy.updateVoiceState(packet);
     });
 
     client.riffy.on('playerError', (player, error) => {
