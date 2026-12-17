@@ -67,7 +67,10 @@ async function canManageGuild(accessToken, guildId) {
   try { return Boolean(guild && (BigInt(guild.permissions || '0') & 0x20n) === 0x20n); } catch { return false; }
 }
 function botApiBase(bot) {
-  if (bot === 'bbot') return (process.env.BOT_API_BASE_URL || 'https://barracks-bot-production-97626ceb.up.railway.app').replace(/\\/$/, '');
+  if (bot === 'bbot') {
+    const base = process.env.BOT_API_BASE_URL || 'https://barracks-bot-production-97626ceb.up.railway.app';
+    return base.endsWith('/') ? base.slice(0, -1) : base;
+  }
   return 'http://127.0.0.1:' + (process.env.PORT || 3000);
 }
 async function callBotApi(bot, endpoint, options = {}) {
