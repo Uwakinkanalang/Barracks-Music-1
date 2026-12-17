@@ -140,6 +140,18 @@ app.get('/api/guilds', auth, async (req,res,next) => {
     res.json(guilds.filter(g => (BigInt(g.permissions) & 0x20n) === 0x20n).map(g=>({id:g.id,name:g.name,icon:g.icon})));
   } catch(e){next(e);}
 });
+app.get('/api/music/search', auth, async (req,res,next) => {
+  try {
+    const term=String(req.query.q||'').trim().slice(0,100);
+    if(!term) return res.json([]);
+    const url=new URL('https://itunes.apple.com/search');
+    url.searchParams.set('term',term); url.searchParams.set('media','music'); url.searchParams.set('entity','song'); url.searchParams.set('limit','20');
+    const response=await fetch(url,{headers:{'User-Agent':'BarracksMusic/1.0'}});
+    if(!response.ok) return res.status(502).json({error:'Music search is temporarily unavailable.'});
+    const data=await response.json();
+    res.json((data.results||[]).filter(x=>x.previewUrl).map(x=>({id:String(x.trackId),title:x.trackName,artist:x.artistName,album:x.collectionName,artwork:x.artworkUrl100?.replace('100x100','600x600')||null,previewUrl:x.previewUrl,durationMs:x.trackTimeMillis||null,source:'Apple Music preview'})));
+  } catch(e){next(e);}
+});
 app.get('/api/playlists', auth, async (req,res,next) => {
   try {
     const r=await pool.query(`SELECT p.id,p.name,p.description,p.visibility,p.cover_url,p.created_at,COUNT(t.position)::int AS track_count
