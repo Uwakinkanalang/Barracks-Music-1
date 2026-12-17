@@ -233,7 +233,7 @@ app.get('/api/guilds', auth, async (req,res,next) => {
 // Finds servers where a bot is playing right now, so the website can attach to a session started in Discord.
 app.get('/api/player/active', auth, async (req,res,next) => {
   try {
-    const guilds=await fetchUserGuilds(req.user.discord_access_token);
+    const guilds=await fetchUserGuilds(req);
     if(!guilds) return res.status(502).json({error:'Could not load your Discord servers.'});
     const found=[];
     await Promise.all(guilds.slice(0,60).flatMap(g=>['music','bbot'].map(async bot=>{
@@ -259,7 +259,7 @@ app.get('/api/player/state', auth, async (req,res,next) => {
     const bot = req.query.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.query.guildId || '');
     if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
-    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
+    if (!await canManageGuild(req, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
     res.json(await callBotApi(bot, '/internal/music/state?guildId=' + encodeURIComponent(guildId)));
   } catch(e) { next(e); }
 });
@@ -268,7 +268,7 @@ app.post('/api/player/control', auth, async (req,res,next) => {
     const bot = req.body?.bot === 'bbot' ? 'bbot' : 'music';
     const guildId = String(req.body?.guildId || '');
     if (!/^\d{17,20}$/.test(guildId)) return res.status(400).json({ error: 'Choose a Discord server.' });
-    if (!await canManageGuild(req.user.discord_access_token, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
+    if (!await canManageGuild(req, guildId)) return res.status(403).json({ error: 'You need to be a member of that server to use the website player.' });
     const result = await callBotApi(bot, '/internal/music/control', { method: 'POST', body: JSON.stringify({ ...req.body, guildId, userId: req.user.discord_id }) });
     res.json(result);
   } catch(e) { next(e); }
