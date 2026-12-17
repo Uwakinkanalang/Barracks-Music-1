@@ -14,7 +14,7 @@ export function initializeMusic(client) {
     }
 
     client.riffy = new Riffy(client, lavalinkConfig.nodes, {
-        // Keep the same shard-routing behavior as the older working Barracks Music bot.
+        // Route Riffy's voice-state requests through the shard that owns the guild.
         send: (payload) => {
             const guildId = payload.d?.guild_id;
             if (!guildId) return;
@@ -41,25 +41,30 @@ export function initializeMusic(client) {
 
     setupPlayerHandler(client);
 
-    // Forward Discord's original Gateway dispatch packets to Riffy.
-    client.on('raw', (packet) => {
-        if (![
-            GatewayDispatchEvents.VoiceStateUpdate,
-            GatewayDispatchEvents.VoiceServerUpdate,
-        ].includes(packet?.t)) return;
-
-        const guildId = packet.d?.guild_id;
+    // discord.js v14 emits raw Gateway dispatches on client.ws, not client.on('raw').
+    // Rebuild the { t, d } packet shape expected by Riffy.
+    const forwardVoiceDispatch = (eventName, data) => {
+        const guildId = data?.guild_id;
         if (!guildId) {
-            logger.warn(`Received ${packet.t} without a guild_id; voice packet was not forwarded.`);
+            logger.warn(`Received Discord ${eventName} without a guild_id; voice packet was not forwarded.`);
             return;
         }
 
-        logger.info(`Forwarding Discord ${packet.t} for guild ${guildId} to Riffy.`);
+        const packet = { t: eventName, d: data };
+        logger.info(`Forwarding Discord ${eventName} for guild ${guildId} to Riffy.`);
         try {
             client.riffy.updateVoiceState(packet);
         } catch (error) {
-            logger.error(`Failed to forward Discord ${packet.t} for guild ${guildId} to Riffy:`, error);
+            logger.error(`Failed to forward Discord ${eventName} for guild ${guildId} to Riffy:`, error);
         }
+    };
+
+    client.ws.on(GatewayDispatchEvents.VoiceStateUpdate, (data) => {
+        forwardVoiceDispatch(GatewayDispatchEvents.VoiceStateUpdate, data);
+    });
+
+    client.ws.on(GatewayDispatchEvents.VoiceServerUpdate, (data) => {
+        forwardVoiceDispatch(GatewayDispatchEvents.VoiceServerUpdate, data);
     });
 
     client.riffy.on('nodeConnect', (node) => {
