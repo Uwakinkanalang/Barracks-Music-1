@@ -226,7 +226,7 @@ function draw(){
     $('#lcv').style.backgroundImage=c.artwork?'url('+c.artwork+')':''}
   $('#lib-empty').classList.toggle('hide',!!c||$('#results').children.length>0);
   var q=(st&&st.queue)||[];$('#qh').classList.toggle('hide',!q.length);
-  $('#queue').innerHTML=q.map(function(t){return'<div class="item">'+(t.artwork?'<img alt="" src="'+esc(t.artwork)+'">':'<div class="ph"></div>')+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><small>'+fmt(t.duration)+'</small></div>'}).join('');
+  $('#queue').innerHTML=q.length?q.map(function(t,i){return'<div class="item">'+(t.artwork?'<img alt="" src="'+esc(t.artwork)+'">':'<div class="ph"></div>')+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><small>'+fmt(t.duration)+'</small><button class="btn sm" data-queue-remove="'+(i+1)+'">Remove</button></div>'}).join(''):'<p class="note">The Discord queue is empty. Search for a song and choose Add to Queue.</p>';
 }
 function bar(){var c=st&&st.current;if(!c||!c.duration){$('#fill').style.width='0';$('#cur').textContent='0:00';return}
   var p=lastPos+((st.playing&&!st.paused)?Date.now()-lastAt:0);p=Math.min(p,c.duration);$('#cur').textContent=fmt(p);$('#fill').style.width=(p/c.duration*100)+'%'}
@@ -236,6 +236,7 @@ async function control(action,extra){
   var s=sel();if(!s.guildId){toast('Choose a server first.');return}
   try{var d=await api('/api/player/control',{method:'POST',body:JSON.stringify(Object.assign({},s,{action:action},extra||{}))});if(d.state){st=d.state;draw()}else poll()}catch(e){toast(e.message)}
 }
+$('#queue').onclick=function(e){var b=e.target.closest('[data-queue-remove]');if(!b)return;control('remove',{index:Number(b.dataset.queueRemove)});};
 $('#clear').onclick=function(){control('clear')};
 $('#pp').onclick=function(){control(st&&st.paused?'resume':'pause')};
 $('#skip').onclick=function(){control('skip')};$('#shuf').onclick=function(){control('shuffle')};$('#leave').onclick=function(){control('leave')};
@@ -251,12 +252,13 @@ async function search(v){
   if(!v){results=[];$('#results').innerHTML='';draw();return}
   try{results=await api('/api/music/search?q='+encodeURIComponent(v))}catch(e){toast(e.message);return}
   $('#results').innerHTML=results.map(function(t,i){return'<div class="item">'+(t.artwork?'<img alt="" src="'+esc(t.artwork)+'">':'<div class="ph"></div>')+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+(t.album?' · '+esc(t.album):'')+'</small></div>'
-    +'<button class="btn sm" data-a="prev" data-i="'+i+'">Preview</button><button class="btn sm pri" data-a="play" data-i="'+i+'">Play in Discord</button><button class="btn sm" data-a="save" data-i="'+i+'">Save</button></div>'}).join('');
+    +'<button class="btn sm" data-a="prev" data-i="'+i+'">Preview</button><button class="btn sm pri" data-a="play" data-i="'+i+'">Play in Discord</button><button class="btn sm" data-a="queue" data-i="'+i+'">＋ Add to Queue</button><button class="btn sm" data-a="save" data-i="'+i+'">Save</button></div>'}).join('');
   $('#lib-empty').classList.toggle('hide',results.length>0);
 }
 $('#results').onclick=async function(e){
   var b=e.target.closest('button');if(!b)return;var t=results[Number(b.dataset.i)],a=b.dataset.a;
-  if(a==='play')control('play',{query:t.title+' '+t.artist});
+  if(a==='play')control('playNow',{query:t.title+' '+t.artist});
+  if(a==='queue')control('queue',{query:t.title+' '+t.artist});
   if(a==='prev'){var au=$('#aud');if(!au.paused&&au.src===t.previewUrl){au.pause();b.textContent='Preview'}else{au.src=t.previewUrl;au.play().catch(function(){toast('Could not play the preview.')});$$('#results [data-a=prev]').forEach(function(x){x.textContent='Preview'});b.textContent='Stop'}}
   if(a==='save'){if(!pls.length){toast('Create a playlist first.');return}
     var mine=pls[0];try{await api('/api/playlists/'+mine.id+'/tracks',{method:'POST',body:JSON.stringify({title:t.title,artist:t.artist,source_url:t.previewUrl,artwork_url:t.artwork,duration_ms:t.durationMs})});toast('Saved to '+mine.name+'.');loadPlaylists()}catch(err){toast(err.message)}}
