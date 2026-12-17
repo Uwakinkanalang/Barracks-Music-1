@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import express from 'express';
 import { fileURLToPath } from 'node:url';
+import { registerMusicControlRoutes } from '../src/services/music/webControl.js';
 
 const { Pool } = pg;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -58,8 +59,9 @@ function requireConfig(res) {
   return true;
 }
 
-export async function registerMusicWeb(app) {
+export async function registerMusicWeb(app, client) {
 app.use(express.json({ limit: '256kb' }));
+registerMusicControlRoutes(app, client);
 app.use(express.static(path.join(here, 'public'), { etag: true, maxAge: '1h' }));
 await pool.query(`
 CREATE TABLE IF NOT EXISTS barracks_music_users (
