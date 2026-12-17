@@ -14,13 +14,25 @@ export function initializeMusic(client) {
     }
 
     client.riffy = new Riffy(client, lavalinkConfig.nodes, {
+        // Keep the same shard-routing behavior as the older working Barracks Music bot.
         send: (payload) => {
             const guildId = payload.d?.guild_id;
             if (!guildId) return;
 
+            const guild = client.guilds.cache.get(guildId);
+            if (guild?.shard) {
+                guild.shard.send(payload);
+                return;
+            }
+
             const shardCount = client.ws.shards.size || 1;
             const shardId = Number((BigInt(guildId) >> 22n) % BigInt(shardCount));
-            client.ws.shards.get(shardId)?.send(payload);
+            const shard = client.ws.shards.get(shardId);
+            if (shard) {
+                shard.send(payload);
+            } else {
+                logger.error(`Could not route Discord voice payload for guild ${guildId}; shard ${shardId} was not found.`);
+            }
         },
         defaultSearchPlatform: lavalinkConfig.defaultSearchPlatform,
         restVersion: lavalinkConfig.restVersion,
@@ -29,19 +41,41 @@ export function initializeMusic(client) {
 
     setupPlayerHandler(client);
 
-    // Riffy expects the original Discord Gateway packet ({ t, d }).
-    // Use discord.js's documented client "raw" event, not reconstructed packets.
+    // Forward Discord's original Gateway dispatch packets to Riffy.
     client.on('raw', (packet) => {
-        if (
-            !packet?.d?.guild_id ||
-            ![
-                GatewayDispatchEvents.VoiceStateUpdate,
-                GatewayDispatchEvents.VoiceServerUpdate,
-            ].includes(packet.t)
-        ) return;
+        if (![
+            GatewayDispatchEvents.VoiceStateUpdate,
+            GatewayDispatchEvents.VoiceServerUpdate,
+        ].includes(packet?.t)) return;
 
-        logger.info(`Forwarding Discord ${packet.t} for guild ${packet.d.guild_id} to Riffy.`);
-        client.riffy.updateVoiceState(packet);
+        const guildId = packet.d?.guild_id;
+        if (!guildId) {
+            logger.warn(`Received ${packet.t} without a guild_id; voice packet was not forwarded.`);
+            return;
+        }
+
+        logger.info(`Forwarding Discord ${packet.t} for guild ${guildId} to Riffy.`);
+        try {
+            client.riffy.updateVoiceState(packet);
+        } catch (error) {
+            logger.error(`Failed to forward Discord ${packet.t} for guild ${guildId} to Riffy:`, error);
+        }
+    });
+
+    client.riffy.on('nodeConnect', (node) => {
+        logger.info(`Lavalink node connected: ${node.name}`);
+    });
+
+    client.riffy.on('nodeDisconnect', (node, reason) => {
+        logger.warn(`Lavalink node disconnected: ${node.name} | ${reason?.reason || reason || 'unknown reason'}`);
+    });
+
+    client.riffy.on('nodeReconnect', (node) => {
+        logger.info(`Lavalink node reconnected: ${node.name}`);
+    });
+
+    client.riffy.on('nodeError', (node, error) => {
+        logger.error(`Lavalink node error: ${node.name}`, error);
     });
 
     client.riffy.on('playerError', (player, error) => {
