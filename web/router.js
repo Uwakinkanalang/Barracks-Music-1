@@ -117,6 +117,12 @@ CREATE TABLE IF NOT EXISTS barracks_music_likes (
   source_url TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', artwork_url TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (discord_id, source_url)
 );
+CREATE TABLE IF NOT EXISTS barracks_music_history (
+  id BIGSERIAL PRIMARY KEY, discord_id TEXT NOT NULL REFERENCES barracks_music_users(discord_id) ON DELETE CASCADE,
+  source_url TEXT NOT NULL, title TEXT NOT NULL, artist TEXT NOT NULL DEFAULT '', artwork_url TEXT,
+  played_via TEXT NOT NULL DEFAULT 'web', played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS barracks_music_history_user_idx ON barracks_music_history(discord_id, played_at DESC);
 `);
 
 app.get('/health', async (_req, res) => {
@@ -271,6 +277,78 @@ app.post('/api/playlists/:id/tracks', auth, async (req,res,next) => {
 });
 app.delete('/api/playlists/:id', auth, async (req,res,next) => {
   try { const r=await pool.query('DELETE FROM barracks_music_playlists WHERE id=$1 AND owner_discord_id=$2 RETURNING id',[req.params.id,req.user.discord_id]); if(!r.rowCount)return res.status(404).json({error:'Playlist not found.'}); res.json({ok:true}); } catch(e){next(e);}
+});
+// Liked songs (uses the existing barracks_music_likes table; source_url is the track key)
+app.get('/api/likes', auth, async (req,res,next) => {
+  try {
+    const r=await pool.query('SELECT source_url,title,artist,artwork_url,created_at FROM barracks_music_likes WHERE discord_id=$1 ORDER BY created_at DESC LIMIT 500',[req.user.discord_id]);
+    res.json(r.rows);
+  } catch(e){next(e);}
+});
+app.post('/api/likes', auth, async (req,res,next) => {
+  try {
+    const key=String(req.body?.key||'').trim().slice(0,1000);
+    const title=String(req.body?.title||'').trim().slice(0,200);
+    if(!key||!title) return res.status(400).json({error:'Song title and key are required.'});
+    await pool.query('INSERT INTO barracks_music_likes(discord_id,source_url,title,artist,artwork_url) VALUES($1,$2,$3,$4,$5) ON CONFLICT(discord_id,source_url) DO NOTHING',
+      [req.user.discord_id,key,title,String(req.body.artist||'').slice(0,200),String(req.body.artwork||'').slice(0,1000)||null]);
+    res.status(201).json({ok:true});
+  } catch(e){next(e);}
+});
+app.delete('/api/likes', auth, async (req,res,next) => {
+  try {
+    const key=String(req.query.key||'').slice(0,1000);
+    await pool.query('DELETE FROM barracks_music_likes WHERE discord_id=$1 AND source_url=$2',[req.user.discord_id,key]);
+    res.json({ok:true});
+  } catch(e){next(e);}
+});
+// Play history
+app.get('/api/history', auth, async (req,res,next) => {
+  try {
+    const r=await pool.query('SELECT source_url,title,artist,artwork_url,played_via,played_at FROM barracks_music_history WHERE discord_id=$1 ORDER BY played_at DESC LIMIT 100',[req.user.discord_id]);
+    res.json(r.rows);
+  } catch(e){next(e);}
+});
+app.post('/api/history', auth, async (req,res,next) => {
+  try {
+    const key=String(req.body?.key||'').trim().slice(0,1000);
+    const title=String(req.body?.title||'').trim().slice(0,200);
+    if(!key||!title) return res.status(400).json({error:'Song title and key are required.'});
+    const last=await pool.query('SELECT source_url,played_at FROM barracks_music_history WHERE discord_id=$1 ORDER BY played_at DESC LIMIT 1',[req.user.discord_id]);
+    if(last.rowCount&&last.rows[0].source_url===key&&Date.now()-new Date(last.rows[0].played_at).getTime()<60000) return res.json({ok:true,skipped:true});
+    await pool.query('INSERT INTO barracks_music_history(discord_id,source_url,title,artist,artwork_url,played_via) VALUES($1,$2,$3,$4,$5,$6)',
+      [req.user.discord_id,key,title,String(req.body.artist||'').slice(0,200),String(req.body.artwork||'').slice(0,1000)||null,req.body.via==='discord'?'discord':'web']);
+    res.status(201).json({ok:true});
+  } catch(e){next(e);}
+});
+app.delete('/api/history', auth, async (req,res,next) => {
+  try { await pool.query('DELETE FROM barracks_music_history WHERE discord_id=$1',[req.user.discord_id]); res.json({ok:true}); } catch(e){next(e);}
+});
+// Lyrics from LRCLIB (community lyrics database). Returns time-synced lyrics when available.
+app.get('/api/lyrics', auth, async (req,res,next) => {
+  try {
+    const title=String(req.query.title||'').trim().slice(0,150);
+    const artist=String(req.query.artist||'').trim().slice(0,150);
+    const duration=Math.round(Number(req.query.duration)||0);
+    if(!title) return res.status(400).json({error:'Song title is required.'});
+    const headers={'User-Agent':'BarracksMusic/1.0 (https://barracks-music-1-production.up.railway.app)'};
+    const pick=x=>x&&(x.syncedLyrics||x.plainLyrics)?{synced:x.syncedLyrics||null,plain:x.plainLyrics||null,title:x.trackName,artist:x.artistName}:null;
+    let found=null;
+    try {
+      const u=new URL('https://lrclib.net/api/get');
+      u.searchParams.set('track_name',title);u.searchParams.set('artist_name',artist);
+      if(duration) u.searchParams.set('duration',String(duration));
+      const r=await fetch(u,{headers,signal:AbortSignal.timeout(8000)});
+      if(r.ok) found=pick(await r.json());
+    } catch {}
+    if(!found){
+      const u=new URL('https://lrclib.net/api/search');
+      u.searchParams.set('q',(title+' '+artist).trim());
+      const r=await fetch(u,{headers,signal:AbortSignal.timeout(8000)});
+      if(r.ok){const list=await r.json();found=pick(list.find(x=>x.syncedLyrics)||list.find(x=>x.plainLyrics));}
+    }
+    res.json(found||{synced:null,plain:null});
+  } catch(e){ res.status(502).json({error:'Lyrics are temporarily unavailable.'}); }
 });
 app.use((error,_req,res,_next)=>{ console.error('[Barracks Music Web]',error); res.status(500).json({error:'Something went wrong. Please try again.'}); });
 }
