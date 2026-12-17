@@ -156,6 +156,25 @@ app.get('/auth/discord/callback', async (req, res, next) => {
 app.post('/auth/logout', auth, async (req,res,next) => {
   try { await pool.query('DELETE FROM barracks_music_sessions WHERE session_id=$1',[req.sessionId]); clearCookie(res); res.json({ok:true}); } catch(e){next(e);}
 });
+app.get('/api/music/search', async (req,res,next) => {
+  try {
+    const term=String(req.query.q||'').trim().slice(0,100);
+    if(!term) return res.json([]);
+    const url=new URL('https://itunes.apple.com/search');
+    url.searchParams.set('term',term);
+    url.searchParams.set('media','music');
+    url.searchParams.set('entity','song');
+    url.searchParams.set('limit','20');
+    const response=await fetch(url,{headers:{'User-Agent':'BarracksMusic/1.0'}});
+    if(!response.ok) return res.status(502).json({error:'Music search is temporarily unavailable.'});
+    const data=await response.json();
+    res.json((data.results||[]).filter(x=>x.previewUrl).map(x=>({
+      id:String(x.trackId),title:x.trackName,artist:x.artistName,album:x.collectionName,
+      artwork:x.artworkUrl100?.replace('100x100','600x600')||null,
+      previewUrl:x.previewUrl,durationMs:x.trackTimeMillis||null,source:'Apple Music preview'
+    })));
+  } catch(error) { next(error); }
+});
 app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null }));
 app.get('/api/guilds', auth, async (req,res,next) => {
   try {
