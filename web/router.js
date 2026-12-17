@@ -13,8 +13,6 @@ const sessionSecret = process.env.WEB_SESSION_SECRET;
 const baseUrl = process.env.WEB_BASE_URL || '';
 const cookieName = 'barracks_music_session';
 
-app.disable('x-powered-by');
-
 function sign(value) {
   return crypto.createHmac('sha256', sessionSecret).update(value).digest('hex');
 }
