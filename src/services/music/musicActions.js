@@ -55,23 +55,17 @@ function assertBotVoicePermissions(channel) {
 }
 
 async function waitForPlayerConnection(player) {
-    if (!player?.connection) {
-        throw new TitanBotError(
-            'Voice connection unavailable',
-            ErrorTypes.CONFIGURATION,
-            'Could not start the voice connection. Please try again.',
-        );
+    if (player.connected) {
+        return;
     }
 
-    // Do not trust player.connected immediately after createConnection().
-    // Riffy optimistically sets it before Discord's voice credentials arrive.
     try {
         await player.connection.resolve();
     } catch {
-        // The confirmation event below is the final source of truth.
+        // Fall through to event-based wait below.
     }
 
-    if (player.connected && player.connection.isReady && !player.connection.establishing) {
+    if (player.connected) {
         return;
     }
 
@@ -83,11 +77,11 @@ async function waitForPlayerConnection(player) {
         // Timed out waiting for Lavalink to confirm the voice session.
     }
 
-    if (!player.connected || !player.connection.isReady) {
+    if (!player.connected) {
         throw new TitanBotError(
             'Voice connection failed',
             ErrorTypes.CONFIGURATION,
-            'Could not connect to the voice channel. Check that Lavalink is online and the bot has Connect and Speak permissions, then try again.',
+            'Could not connect to the voice channel. Ensure Lavalink is online, the bot has Connect and Speak permissions, then try again.',
         );
     }
 }
