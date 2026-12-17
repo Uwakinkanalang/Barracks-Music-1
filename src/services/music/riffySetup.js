@@ -41,30 +41,22 @@ export function initializeMusic(client) {
 
     setupPlayerHandler(client);
 
-    // discord.js v14 emits raw Gateway dispatches on client.ws, not client.on('raw').
-    // Rebuild the { t, d } packet shape expected by Riffy.
-    const forwardVoiceDispatch = (eventName, data) => {
-        const guildId = data?.guild_id;
-        if (!guildId) {
-            logger.warn(`Received Discord ${eventName} without a guild_id; voice packet was not forwarded.`);
+    // Riffy's documented discord.js integration consumes the complete raw Gateway packet.
+    client.on('raw', (packet) => {
+        if (![GatewayDispatchEvents.VoiceStateUpdate, GatewayDispatchEvents.VoiceServerUpdate].includes(packet?.t)) {
             return;
         }
 
-        const packet = { t: eventName, d: data };
-        logger.info(`Forwarding Discord ${eventName} for guild ${guildId} to Riffy.`);
-        try {
-            client.riffy.updateVoiceState(packet);
-        } catch (error) {
-            logger.error(`Failed to forward Discord ${eventName} for guild ${guildId} to Riffy:`, error);
+        const guildId = packet.d?.guild_id;
+        if (!guildId) {
+            logger.warn(`Received Discord ${packet.t} without a guild_id; voice packet was not forwarded.`);
+            return;
         }
-    };
 
-    client.ws.on(GatewayDispatchEvents.VoiceStateUpdate, (data) => {
-        forwardVoiceDispatch(GatewayDispatchEvents.VoiceStateUpdate, data);
-    });
-
-    client.ws.on(GatewayDispatchEvents.VoiceServerUpdate, (data) => {
-        forwardVoiceDispatch(GatewayDispatchEvents.VoiceServerUpdate, data);
+        logger.info(`Forwarding Discord ${packet.t} for guild ${guildId} to Riffy.`);
+        Promise.resolve(client.riffy.updateVoiceState(packet)).catch((error) => {
+            logger.error(`Failed to forward Discord ${packet.t} for guild ${guildId} to Riffy:`, error);
+        });
     });
 
     client.riffy.on('nodeConnect', (node) => {
