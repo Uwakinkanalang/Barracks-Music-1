@@ -260,6 +260,15 @@ function sel(){return{bot:bot,guildId:$('#guild').value}}
 function gname(){var o=$('#guild').selectedOptions[0];return o&&o.value?o.textContent:''}
 function key(t){return t.url||t.uri||(t.title+'|'+t.artist)}
 function mk(title,artist,art,url){return{title:title,artist:artist,artwork:art||null,url:/^https?:/.test(url||'')?url:null,preview:/mzstatic|itunes\.apple/.test(url||'')}}
+var artCache={},artReq={};
+function ytThumb(u){var id=ytId(u||'');return id?'https://i.ytimg.com/vi/'+id+'/hqdefault.jpg':null}
+function artOf(t){
+  if(!t)return null;if(t.artwork)return t.artwork;
+  var y=ytThumb(t.uri)||ytThumb(t.url);if(y)return y;
+  var k=(t.title||'')+'|'+(t.artist||'');if(artCache[k]!==undefined)return artCache[k];
+  if(!artReq[k]){artReq[k]=1;api('/api/music/search?q='+encodeURIComponent((t.title||'')+' '+(t.artist||''))).then(function(r){artCache[k]=(r&&r[0]&&r[0].artwork)||null;draw()}).catch(function(){artCache[k]=null})}
+  return null;
+}
 function dq(t){return ytId(t.url)||t.isLink?t.url:(t.title+' '+t.artist)}
 
 /* routing */
@@ -320,7 +329,20 @@ async function discover(first){
 function pick(){picked=true;st=null;chNames={};draw();try{localStorage.setItem('bm_guild_'+bot,$('#guild').value)}catch(e){}poll();loadNames()}
 $('#guild').onchange=pick;
 async function loadNames(){var s=sel();if(!s.guildId)return;try{var ch=await api('/api/player/channels?bot='+s.bot+'&guildId='+s.guildId);ch.forEach(function(c){chNames[c.id]=c.name});draw()}catch(e){}}
-async function poll(){var s=sel();if(!s.guildId||!me)return;try{st=await api('/api/player/state?bot='+s.bot+'&guildId='+s.guildId);ok=true}catch(e){ok=false}draw()}
+function applyState(d){
+  var prev=st,now=Date.now(),srv=(d&&d.position)||0;
+  var ck=d&&d.current?d.current.title+'|'+d.current.artist:'',pk=prev&&prev.current?prev.current.title+'|'+prev.current.artist:'';
+  var nowPlaying=!!(d&&d.playing&&!d.paused),wasPlaying=!!(prev&&prev.playing&&!prev.paused);
+  var est=lastPos+(wasPlaying?now-lastAt:0);
+  /* The bot's position can be several seconds old, so keep our own smooth clock. Adopt the bot's number only after a new
+     song or pause/resume, or when a fresh report is clearly ahead of us (we fell behind) or far behind (the user seeked back). */
+  var fresh=srv!==lastSrv;lastSrv=srv;
+  if(ck!==pk||nowPlaying!==wasPlaying){lastPos=srv;lastAt=now}
+  else if(fresh&&(srv>est+1500||srv<est-6000)){lastPos=srv;lastAt=now}
+  else{lastPos=est;lastAt=now}
+  st=d;
+}
+async function poll(){var s=sel();if(!s.guildId||!me)return;try{applyState(await api('/api/player/state?bot='+s.bot+'&guildId='+s.guildId));ok=true}catch(e){ok=false}draw()}
 setInterval(poll,3000);setInterval(function(){discover(false)},20000);
 
 /* history logging */
@@ -361,11 +383,11 @@ function wend(){if(W.loop){wseek0();W.kind==='yt'&&W.yt?W.yt.playVideo():aud.pla
 function wpos(){if(W.kind==='yt'&&W.yt&&W.yt.getCurrentTime)return[W.yt.getCurrentTime()*1000,W.yt.getDuration()*1000];return[aud.currentTime*1000,(aud.duration||0)*1000]}
 
 /* ---------- what is playing right now ---------- */
-var lastPos=0,lastAt=0;
+var lastPos=0,lastAt=0,lastSrv=null;
 function info(){
   if(W.active&&W.list[W.idx]){var t=W.list[W.idx],p=wpos();return{t:t,title:t.title,artist:t.artist,art:t.artwork,dur:p[1]||0,cur:p[0]||0,paused:W.paused,preview:!!t.preview,web:true}}
   var c=st&&st.current;
-  if(c)return{t:{title:c.title,artist:c.artist,artwork:c.artwork,uri:c.uri},title:c.title,artist:c.artist,art:c.artwork,dur:c.duration||0,cur:Math.min(lastPos+((st.playing&&!st.paused)?Date.now()-lastAt:0),c.duration||0),paused:!!st.paused,preview:false,web:false};
+  if(c){var ca=artOf(c);return{t:{title:c.title,artist:c.artist,artwork:ca,uri:c.uri},title:c.title,artist:c.artist,art:ca,dur:c.duration||0,cur:Math.min(lastPos+((st.playing&&!st.paused)?Date.now()-lastAt:0),c.duration||0),paused:!!st.paused,preview:false,web:false}}
   return null;
 }
 function bar(){
@@ -392,13 +414,12 @@ function draw(){
   $('#warn').classList.toggle('hide',!g||conn);
   $('#gname').textContent=g||'Barracks Music';$('#gav').textContent=(g||'B')[0].toUpperCase();
   $('#gstat').textContent=conn?'🔊 '+(chNames[st.voiceChannelId]||'Voice channel'):'No voice channel';
-  lastPos=st?st.position||0:0;lastAt=Date.now();
   $('#live').classList.toggle('hide',!c);
-  if(c){$('#lt').textContent=c.title;$('#lg').textContent=c.artist+' · '+(st.paused?'Paused':'Playing')+' in '+g;$('#lcv').style.backgroundImage=c.artwork?'url('+c.artwork+')':''}
+  if(c){$('#lt').textContent=c.title;$('#lg').textContent=c.artist+' · '+(st.paused?'Paused':'Playing')+' in '+g;$('#lcv').style.backgroundImage=artOf(c)?'url('+artOf(c)+')':''}
   $('#lib-empty').classList.toggle('hide',!!c||results.length>0||W.active);
   $('#emsg').textContent=g?'Join a voice channel in '+g+' to get started, or search above and play songs right here in your browser.':'Search above and play songs right here in your browser.';
   var q=(st&&Array.isArray(st.queue)?st.queue:[]);$('#qh').textContent='Queue · '+q.length+' song'+(q.length===1?'':'s');
-  $('#queue').innerHTML=q.length?q.map(function(t,i){return'<div class="item">'+im(t.artwork)+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><small>'+fmt(t.duration)+'</small><button class="btn sm" data-rm="'+(i+1)+'">Remove</button></div>'}).join(''):'<p class="note">The Discord queue is empty. Search for a song and choose Add to Queue.</p>';
+  $('#queue').innerHTML=q.length?q.map(function(t,i){return'<div class="item">'+im(artOf(t))+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><small>'+fmt(t.duration)+'</small><button class="btn sm" data-rm="'+(i+1)+'">Remove</button></div>'}).join(''):'<p class="note">The Discord queue is empty. Search for a song and choose Add to Queue.</p>';
   $('#o-g').textContent=g||'None';$('#o-b').textContent=BOTS.filter(function(b){return b.id===bot})[0].name;
   $('#o-c').textContent=conn?(chNames[st.voiceChannelId]||'Voice channel'):'None';$('#o-v').textContent=st&&st.volume!=null?st.volume+'%':'-';
   $('#o-l').textContent=st&&st.loop?st.loop:'-';$('#o-q').textContent=q.length;
@@ -410,7 +431,7 @@ function draw(){
 async function control(action,extra){
   var s=sel();if(!s.guildId){toast('No server selected.');return}
   if(W.active&&(action==='play'||action==='playNow'||action==='queue'))wstop();
-  try{var d=await api('/api/player/control',{method:'POST',body:JSON.stringify(Object.assign({},s,{action:action},extra||{}))});if(d.state){st=d.state;draw()}else poll();if(action==='queue')toast('Added to the Discord queue.')}catch(e){toast(e.message)}
+  try{var d=await api('/api/player/control',{method:'POST',body:JSON.stringify(Object.assign({},s,{action:action},extra||{}))});if(d.state){applyState(d.state);draw()}else poll();if(action==='queue')toast('Added to the Discord queue.')}catch(e){toast(e.message)}
 }
 $('#pp').onclick=function(){if(W.active)wtoggle();else control(st&&st.paused?'resume':'pause')};$('#lpp').onclick=$('#pp').onclick;
 $('#skip').onclick=function(){if(W.active)wnext();else control('skip')};$('#lnext').onclick=$('#skip').onclick;
@@ -433,7 +454,7 @@ $('#qbtn').onclick=function(){openDrawer('#dq')};
 $('#likedlink').onclick=function(e){e.preventDefault();openDrawer('#dl')};
 $('#scrim').onclick=closeDrawers;$$('[data-close]').forEach(function(b){b.onclick=closeDrawers});
 document.addEventListener('keydown',function(e){if(e.key==='Escape'){closeDrawers();$('#lyr').classList.remove('open')}});
-function qrow(t,cls,extra){return'<div class="qrow '+(cls||'')+'" '+(extra||'')+'>'+im(t.artwork)+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div>'}
+function qrow(t,cls,extra){return'<div class="qrow '+(cls||'')+'" '+(extra||'')+'>'+im(artOf(t))+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div>'}
 function empty(icon,h,p,btn){return'<div class="dempty"><div class="ic">'+icon+'</div><h3>'+h+'</h3><p>'+p+'</p>'+(btn||'')+'</div>'}
 function drawQueue(){
   var el=$('#dqb'),now=null,rows='';
@@ -558,7 +579,7 @@ $('#spbody').onclick=function(e){
   var b=e.target.closest('[data-sp]');if(b){var t=spTracks[Number(b.dataset.i)];control(b.dataset.sp==='play'?'playNow':'queue',{query:t.title+' '+t.artist})}};
 
 /* ---------- live lyrics ---------- */
-var L={key:'',lines:null,plain:null,state:'idle',idx:-1,cache:{}};
+var L={key:'',lines:null,plain:null,state:'idle',idx:-1,lastCur:null,cache:{}};
 function parseLrc(s){var out=[];String(s).split('\n').forEach(function(l){var m=l.match(/^\s*((?:\[\d+:\d+(?:\.\d+)?\])+)\s*(.*)$/);if(!m)return;var txt=m[2].trim()||'♪';
   m[1].replace(/\[(\d+):(\d+(?:\.\d+)?)\]/g,function(_,a,b){out.push({t:(Number(a)*60+Number(b))*1000,text:txt})})});out.sort(function(a,b){return a.t-b.t});return out}
 function renderLyr(){
@@ -572,7 +593,7 @@ function renderLyr(){
 }
 async function loadLyrics(i){
   var k=i.title+'|'+i.artist+(i.preview?'|p':'');if(L.key===k)return;
-  L.key=k;L.lines=null;L.plain=null;L.preview=i.preview;L.state='loading';renderLyr();
+  L.key=k;L.lines=null;L.plain=null;L.preview=i.preview;L.lastCur=null;L.state='loading';renderLyr();
   $('#lart').style.backgroundImage=i.art?'url('+i.art+')':'';$('#lbg').style.backgroundImage=i.art?'url('+i.art+')':'';$('#ltitle').textContent=i.title;$('#lartist').textContent=i.artist;
   try{var d=L.cache[k]||await api('/api/lyrics?title='+encodeURIComponent(i.title)+'&artist='+encodeURIComponent(i.artist)+'&duration='+(i.preview?0:Math.round((i.dur||0)/1000)));L.cache[k]=d;
     if(L.key!==k)return;
@@ -584,8 +605,11 @@ async function loadLyrics(i){
 function lyrTick(i){
   if(!i){return}
   loadLyrics(i);
+  var bg=i.art?'url('+i.art+')':'';if($('#lart').dataset.b!==bg){$('#lart').dataset.b=bg;$('#lart').style.backgroundImage=bg;$('#lbg').style.backgroundImage=bg}
   if(!L.lines)return;
   var cur=i.cur+300,idx=-1;for(var j=0;j<L.lines.length;j++){if(L.lines[j].t<=cur)idx=j;else break}
+  if(idx<L.idx&&L.lastCur!=null&&cur>=L.lastCur-1500)idx=L.idx; /* ignore small backward jitter; only follow real seeks */
+  L.lastCur=cur;
   if(idx!==L.idx){L.idx=idx;$$('#llines .ln').forEach(function(e,j){e.classList.toggle('on',j===idx)});var a=$('#llines .ln.on');if(a&&a.scrollIntoView)a.scrollIntoView({block:'center',behavior:'smooth'})}
 }
 $('#lyrbtn').onclick=function(){var i=info();if(!i){toast('Play a song first to see its lyrics.');return}L.key='';$('#lyr').classList.add('open');lyrTick(i)};
