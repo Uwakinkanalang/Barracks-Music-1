@@ -176,7 +176,7 @@ body{font-size:14px}main.site{width:calc(100% - 24px);padding:24px 0 60px}.hero{
       <div class="glass bar">
         <input type="search" id="q" placeholder="Search songs, or paste a YouTube or audio link…" aria-label="Search">
         <div class="sw"><button class="pill" id="botbtn" aria-haspopup="true"><span class="mark mini">B</span><span id="botname">Barracks Music</span> ▾</button><div class="glass menu hide" id="menu"></div></div>
-        <select id="guild" aria-label="Server"></select>
+        <select id="guild" class="hide" aria-label="Server"></select>
         <span class="pill" id="conn"><i class="dot"></i><span>Connected</span></span>
         <span class="pill warn hide" id="warn">⚠ Join voice first</span>
         <button class="btn sm" id="lyrbtn" type="button">🎤 Live lyrics</button><button class="btn sm red hide" id="stopbtn" type="button">■ Stop player</button>
@@ -279,7 +279,7 @@ window.addEventListener('hashchange',route);
 function drawMenu(){var cur=BOTS.filter(function(b){return b.id===bot})[0];$('#botname').textContent=cur.name;
   $('#menu').innerHTML=BOTS.map(function(b){return'<button data-b="'+b.id+'" class="'+(b.id===bot?'on':'')+'"><span class="mark mini">B</span>'+esc(b.name)+(b.main?' <em>Main</em>':'')+(b.id===bot?'<i class="chk">✓</i>':'')+'</button>'}).join('')}
 $('#botbtn').onclick=function(e){e.stopPropagation();$('#menu').classList.toggle('hide')};
-$('#menu').onclick=function(e){var b=e.target.closest('button');if(!b)return;bot=b.dataset.b;drawMenu();$('#menu').classList.add('hide');pick()};
+$('#menu').onclick=function(e){var b=e.target.closest('button');if(!b)return;bot=b.dataset.b;drawMenu();$('#menu').classList.add('hide');autoPick()};
 document.addEventListener('click',function(){$('#menu').classList.add('hide')});
 
 /* session */
@@ -300,15 +300,24 @@ async function loadGuilds(){
   try{g=await api('/api/guilds');g.forEach(function(x){var o=document.createElement('option');o.value=x.id;o.textContent=x.name;s.appendChild(o)})}catch(e){toast(e.message);return}
   if(!g.length){s.innerHTML='<option value="">No servers found</option>';return}
   await discover(true);
-  if(!picked){var last='';try{last=localStorage.getItem('bm_guild')||''}catch(e){}
-    s.value=last&&$('#guild option[value="'+last+'"]')?last:g[0].id;pick()}
+  if(!picked)await autoPick();
+}
+/* choose the server automatically: remembered one first, then the first server the selected bot is in */
+async function autoPick(){
+  var ids=$$('#guild option').map(function(o){return o.value}).filter(Boolean),last='';
+  try{last=localStorage.getItem('bm_guild_'+bot)||''}catch(e){}
+  if(last&&ids.indexOf(last)>-1){ids.splice(ids.indexOf(last),1);ids.unshift(last)}
+  for(var i=0;i<Math.min(ids.length,8);i++){
+    try{await api('/api/player/channels?bot='+bot+'&guildId='+ids[i]);$('#guild').value=ids[i];pick();return}catch(e){}
+  }
+  if(ids.length){$('#guild').value=ids[0];pick()}
 }
 async function discover(first){
   if(!me||(st&&st.connected&&sel().guildId))return;
   try{var f=await api('/api/player/active');if(!f.length)return;var a=f[0];
     if($('#guild option[value="'+a.guildId+'"]')){bot=a.bot;drawMenu();$('#guild').value=a.guildId;pick();if(first)toast('Found a live session in '+a.guildName+'.')}}catch(e){}
 }
-function pick(){picked=true;st=null;chNames={};draw();try{localStorage.setItem('bm_guild',$('#guild').value)}catch(e){}poll();loadNames()}
+function pick(){picked=true;st=null;chNames={};draw();try{localStorage.setItem('bm_guild_'+bot,$('#guild').value)}catch(e){}poll();loadNames()}
 $('#guild').onchange=pick;
 async function loadNames(){var s=sel();if(!s.guildId)return;try{var ch=await api('/api/player/channels?bot='+s.bot+'&guildId='+s.guildId);ch.forEach(function(c){chNames[c.id]=c.name});draw()}catch(e){}}
 async function poll(){var s=sel();if(!s.guildId||!me)return;try{st=await api('/api/player/state?bot='+s.bot+'&guildId='+s.guildId);ok=true}catch(e){ok=false}draw()}
