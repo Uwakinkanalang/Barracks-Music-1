@@ -431,7 +431,7 @@ function draw(){
 async function control(action,extra){
   var s=sel();if(!s.guildId){toast('No server selected.');return}
   if(W.active&&(action==='play'||action==='playNow'||action==='queue'))wstop();
-  try{var d=await api('/api/player/control',{method:'POST',body:JSON.stringify(Object.assign({},s,{action:action},extra||{}))});if(d.state){applyState(d.state);draw()}else poll();if(action==='queue')toast('Added to the Discord queue.')}catch(e){toast(e.message)}
+  try{var d=await api('/api/player/control',{method:'POST',body:JSON.stringify(Object.assign({},s,{action:action},extra||{}))});if(d.state){applyState(d.state);draw()}else poll();if(action==='queue')toast(extra&&extra.all?'Playlist added to the Discord queue.':'Added to the Discord queue.')}catch(e){toast(e.message)}
 }
 $('#pp').onclick=function(){if(W.active)wtoggle();else control(st&&st.paused?'resume':'pause')};$('#lpp').onclick=$('#pp').onclick;
 $('#skip').onclick=function(){if(W.active)wnext();else control('skip')};$('#lnext').onclick=$('#skip').onclick;
@@ -490,18 +490,39 @@ $('#dlb').onclick=function(e){
 /* ---------- search ---------- */
 var sTimer;
 $('#q').oninput=function(){clearTimeout(sTimer);var v=$('#q').value.trim();sTimer=setTimeout(function(){search(v)},400)};
-async function search(v){
-  if(!v){results=[]}
-  else if(/^https?:\/\//i.test(v)){var id=ytId(v),host='';try{host=new URL(v).hostname}catch(e){}
-    results=[{title:id?'YouTube video':decodeURIComponent((v.split('/').pop()||'Audio link').split('?')[0]),artist:host,artwork:id?'https://i.ytimg.com/vi/'+id+'/mqdefault.jpg':null,url:v,isLink:true}]}
-  else{try{var r=await api('/api/music/search?q='+encodeURIComponent(v));results=r.map(function(t){return{title:t.title,artist:t.artist,album:t.album,artwork:t.artwork,url:t.previewUrl,durationMs:t.durationMs,preview:true}})}catch(e){toast(e.message);return}}
-  $('#rbar').classList.toggle('hide',!results.length);
-  $('#results').innerHTML=results.map(function(t,i){return'<div class="item">'+im(t.artwork)+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+(t.album?' · '+esc(t.album):'')+(t.preview?' · 30s preview':'')+'</small></div>'
+function linkKind(v){var u;try{u=new URL(v)}catch(e){return null}
+  if(/spotify\.com$/.test(u.hostname)&&/\/playlist\//.test(u.pathname))return'spotify';
+  if(/youtube\.com$/.test(u.hostname)&&(u.searchParams.get('list')||/^\/playlist/.test(u.pathname)))return'youtube';
+  return null}
+async function queueAll(url){
+  if(!sel().guildId){toast('No server selected.');return}
+  toast('Adding every song to the queue… big playlists can take up to a minute.');
+  await control('queue',{query:url,all:true});
+}
+function renderResults(){
+  $('#rbar').classList.toggle('hide',!results.length||results[0].isPlaylist);
+  $('#results').innerHTML=results.map(function(t,i){
+    if(t.isPlaylist)return'<div class="item"><div class="ph" style="display:grid;place-items:center">≡</div><div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div>'
+      +'<div class="acts"><button class="btn sm pri" data-a="qall" data-i="'+i+'">Queue all songs</button><button class="btn sm" data-a="play" data-i="'+i+'">Play now</button></div></div>';
+    return'<div class="item">'+im(t.artwork)+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+(t.album?' · '+esc(t.album):'')+(t.preview?' · 30s preview':'')+'</small></div>'
     +'<button class="heart" data-a="like" data-i="'+i+'" aria-label="Like">♡</button><div class="acts"><button class="btn sm pri" data-a="here" data-i="'+i+'">Play here</button><button class="btn sm" data-a="play" data-i="'+i+'">Play in Discord</button><button class="btn sm" data-a="queue" data-i="'+i+'">＋ Queue</button><button class="btn sm" data-a="save" data-i="'+i+'">Save</button></div></div>'}).join('');
   syncHearts();draw();
 }
+async function search(v){
+  if(!v){results=[]}
+  else if(/^https?:\/\//i.test(v)){var kind=linkKind(v),id=ytId(v),host='';try{host=new URL(v).hostname}catch(e){}
+    if(kind){
+      results=[{isPlaylist:true,isLink:true,kind:kind,url:v,title:kind==='spotify'?'Spotify playlist':'YouTube playlist',artist:(kind==='spotify'?'Spotify':'YouTube')+' · queue every song'}];
+      if(kind==='spotify')api('/api/spotify/playlist?url='+encodeURIComponent(v)).then(function(d){
+        if(results[0]&&results[0].url===v){results[0].title=d.name;results[0].artist='Spotify · '+d.tracks.length+' songs'+(d.truncated?' (first 100)':'');renderResults()}}).catch(function(){});
+    }else results=[{title:id?'YouTube video':decodeURIComponent((v.split('/').pop()||'Audio link').split('?')[0]),artist:host,artwork:id?'https://i.ytimg.com/vi/'+id+'/mqdefault.jpg':null,url:v,isLink:true}]}
+  else{try{var r=await api('/api/music/search?q='+encodeURIComponent(v));results=r.map(function(t){return{title:t.title,artist:t.artist,album:t.album,artwork:t.artwork,url:t.previewUrl,durationMs:t.durationMs,preview:true}})}catch(e){toast(e.message);return}}
+  renderResults();
+}
+$('#q').onkeydown=function(e){if(e.key==='Enter'){var v=this.value.trim();if(/^https?:\/\//i.test(v)&&linkKind(v)){e.preventDefault();clearTimeout(sTimer);search(v);queueAll(v)}}};
 $('#results').onclick=async function(e){
   var b=e.target.closest('button');if(!b)return;var i=Number(b.dataset.i),t=results[i],a=b.dataset.a;
+  if(a==='qall')queueAll(t.url);
   if(a==='here')wplay(results,i);
   if(a==='play')control('playNow',{query:dq(t)});
   if(a==='queue')control('queue',{query:dq(t)});
