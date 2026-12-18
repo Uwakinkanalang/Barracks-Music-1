@@ -18,6 +18,7 @@ export function initializeMusic(client) {
         send: (payload) => {
             const guildId = payload.d?.guild_id;
             if (!guildId) return;
+            logger.info(`Requesting voice state in guild ${guildId}: channel ${payload.d?.channel_id || 'none (leave)'}.`);
 
             const guild = client.guilds.cache.get(guildId);
             if (guild?.shard) {

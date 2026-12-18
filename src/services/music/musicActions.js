@@ -129,6 +129,9 @@ export async function ensurePlayer(client, interaction) {
     assertRiffyAvailable(client);
     assertLavalinkNodeAvailable(client);
     assertInVoice(interaction.member);
+    // Discord silently ignores a join request when the bot lacks Connect/Speak, which showed up as
+    // "Voice connection failed". Check up front so the user gets a clear message instead.
+    assertBotVoicePermissions(interaction.member.voice.channel);
 
     const guildId = interaction.guild.id;
     const guildData = getGuildMusicData(guildId);
