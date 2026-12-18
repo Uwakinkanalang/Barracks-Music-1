@@ -354,6 +354,20 @@ export async function playQuery(client, interaction, query) {
 
 export async function playNowQuery(client, interaction, query) {
     const { player } = await ensurePlayer(client, interaction);
+    // A playlist link should bring in every song, not just the first one.
+    const trimmedQuery = String(query || '').trim();
+    if (getSpotifyPlaylistId(trimmedQuery) || /[?&]list=/.test(trimmedQuery)) {
+        const wasActive = Boolean(player.current || player.playing || player.paused);
+        const previousLength = player.queue.length;
+        if (!wasActive) player.queue.clear();
+        const playlistResult = await playQuery(client, interaction, trimmedQuery);
+        if (wasActive) {
+            if (previousLength > 0) player.queue.splice(0, previousLength);
+            if (player.loop === 'track') player.setLoop('none');
+            player.stop();
+        }
+        return playlistResult;
+    }
     const result = await client.riffy.resolve({ query: String(query || '').trim(), requester: interaction.user });
     const track = result?.tracks?.[0];
     if (!track || !['search', 'track', 'SEARCH_RESULT', 'TRACK_LOADED'].includes(result.loadType)) {
