@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import {
   getPlayer, playQuery, playNowQuery, skipTrack, pausePlayback, resumePlayback,
-  shuffleQueue, setLoopMode, setVolume, clearQueue, leaveVoiceChannel, removeFromQueue,
+  shuffleQueue, setLoopMode, setVolume, clearQueue, leaveVoiceChannel, removeFromQueue, playQueueItemNow,
 } from './musicActions.js';
 import { getGuildMusicData } from './playerStore.js';
 
@@ -90,6 +90,7 @@ export function registerMusicControlRoutes(app, client) {
           await playNowQuery(client, interaction, String(req.body?.query || '').trim());
           break;
         case 'remove': await removeFromQueue(client, interaction, Number(req.body?.index)); break;
+        case 'jump': await playQueueItemNow(client, interaction, Number(req.body?.index)); break;
         case 'pause': await pausePlayback(client, interaction); break;
         case 'resume': await resumePlayback(client, interaction); break;
         case 'skip': await skipTrack(client, interaction); break;

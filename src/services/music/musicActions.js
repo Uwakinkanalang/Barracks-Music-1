@@ -584,6 +584,33 @@ export async function removeFromQueue(client, interaction, index) {
     return successEmbed('Removed', `Removed **${removed.info?.title || 'track'}** from the queue.`);
 }
 
+export async function playQueueItemNow(client, interaction, index) {
+    const player = getPlayer(client, interaction.guild.id);
+    if (!player?.queue?.length) {
+        throw new TitanBotError('Empty queue', ErrorTypes.USER_INPUT, 'The queue is empty.');
+    }
+    assertCanControl(interaction.member, player);
+
+    const queueIndex = index - 1;
+    if (!Number.isInteger(queueIndex) || queueIndex < 0 || queueIndex >= player.queue.length) {
+        throw new TitanBotError('Invalid index', ErrorTypes.USER_INPUT, `Invalid queue position. Queue has ${player.queue.length} track(s).`);
+    }
+
+    // Move the chosen song to the front, then end the current one so it starts. The rest of the queue stays as it was.
+    const track = player.queue[queueIndex];
+    player.queue.remove(queueIndex);
+    player.queue.unshift(track);
+    if (player.loop === 'track') player.setLoop('none');
+    if (player.current || player.playing || player.paused) {
+        if (player.paused) player.pause(false);
+        player.stop();
+    } else {
+        await startPlayback(player);
+    }
+    await refreshPlayerMessage(client, interaction.guild.id);
+    return successEmbed('Playing now', `Now playing **${track.info?.title || 'track'}**.`);
+}
+
 export async function moveInQueue(client, interaction, from, to) {
     const player = getPlayer(client, interaction.guild.id);
     if (!player?.queue?.length) {
