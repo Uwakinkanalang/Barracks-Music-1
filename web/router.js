@@ -161,6 +161,12 @@ CREATE TABLE IF NOT EXISTS barracks_music_history (
   played_via TEXT NOT NULL DEFAULT 'web', played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS barracks_music_history_user_idx ON barracks_music_history(discord_id, played_at DESC);
+CREATE TABLE IF NOT EXISTS barracks_music_spotify (
+  discord_id TEXT PRIMARY KEY REFERENCES barracks_music_users(discord_id) ON DELETE CASCADE,
+  spotify_id TEXT NOT NULL, display_name TEXT NOT NULL DEFAULT '',
+  access_token TEXT NOT NULL, refresh_token TEXT NOT NULL, expires_at TIMESTAMPTZ NOT NULL,
+  connected_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 `);
 
 app.get('/health', async (_req, res) => {
@@ -175,7 +181,7 @@ app.get('/auth/discord', (req, res) => {
   const redirectUri = baseUrl ? baseUrl.replace(/\/$/, '') + '/auth/discord/callback' : req.protocol + '://' + req.get('host') + '/auth/discord/callback';
   const url = new URL('https://discord.com/oauth2/authorize');
   url.searchParams.set('client_id', clientId); url.searchParams.set('response_type', 'code');
-  url.searchParams.set('redirect_uri', redirectUri); url.searchParams.set('scope', 'identify guilds connections');
+  url.searchParams.set('redirect_uri', redirectUri); url.searchParams.set('scope', 'identify guilds');
   url.searchParams.set('state', state);
   res.redirect(url.toString());
 });
@@ -422,51 +428,119 @@ app.get('/api/lyrics', auth, async (req,res,next) => {
   } catch(e){ res.status(502).json({error:'Lyrics are temporarily unavailable.'}); }
 });
 
-// ---- Spotify (linked through Discord Connections) ----
-let spotifyAppToken = null;
-async function spotifyAppAccessToken() {
-  const id = process.env.SPOTIFY_CLIENT_ID, secret = process.env.SPOTIFY_CLIENT_SECRET;
-  if (!id || !secret) return null;
-  if (spotifyAppToken && spotifyAppToken.expires > Date.now() + 30000) return spotifyAppToken.value;
+// ---- Spotify: "Log in with Spotify" so the website can read the user's own playlists ----
+const spotifyClientId = process.env.SPOTIFY_CLIENT_ID, spotifyClientSecret = process.env.SPOTIFY_CLIENT_SECRET;
+const spotifyConfigured = Boolean(spotifyClientId && spotifyClientSecret);
+const spotifyScopes = 'playlist-read-private playlist-read-collaborative';
+const spotifyRedirect = req => process.env.SPOTIFY_REDIRECT_URI || ((baseUrl ? baseUrl.replace(/\/$/, '') : req.protocol + '://' + req.get('host')) + '/auth/spotify/callback');
+async function spotifyTokenRequest(body) {
   const r = await fetch('https://accounts.spotify.com/api/token', {
-    method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + Buffer.from(id + ':' + secret).toString('base64') },
-    body: 'grant_type=client_credentials', signal: AbortSignal.timeout(8000)
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', Authorization: 'Basic ' + Buffer.from(spotifyClientId + ':' + spotifyClientSecret).toString('base64') },
+    body: new URLSearchParams(body), signal: AbortSignal.timeout(10000)
   });
-  if (!r.ok) return null;
-  const d = await r.json();
-  spotifyAppToken = { value: d.access_token, expires: Date.now() + (d.expires_in || 3600) * 1000 };
-  return spotifyAppToken.value;
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error_description || d.error || 'Spotify rejected the request.');
+  return d;
 }
-async function discordSpotifyConnection(req) {
-  const r = await fetch('https://discord.com/api/users/@me/connections', { headers: { Authorization: 'Bearer ' + req.user.discord_access_token }, signal: AbortSignal.timeout(8000) });
-  if (r.status === 401 || r.status === 403) return { needsRelogin: true };
-  if (!r.ok) throw new Error('Discord connections lookup failed.');
-  const list = await r.json();
-  const c = list.find(x => x.type === 'spotify');
-  return c ? { connected: true, id: c.id, name: c.name, visible: c.visibility === 1, url: 'https://open.spotify.com/user/' + encodeURIComponent(c.id) } : { connected: false };
+async function userSpotifyToken(discordId) {
+  const row = (await pool.query('SELECT * FROM barracks_music_spotify WHERE discord_id=$1', [discordId])).rows[0];
+  if (!row) return null;
+  if (new Date(row.expires_at).getTime() > Date.now() + 60000) return row.access_token;
+  try {
+    const d = await spotifyTokenRequest({ grant_type: 'refresh_token', refresh_token: row.refresh_token });
+    await pool.query('UPDATE barracks_music_spotify SET access_token=$2, refresh_token=$3, expires_at=$4 WHERE discord_id=$1',
+      [discordId, d.access_token, d.refresh_token || row.refresh_token, new Date(Date.now() + (d.expires_in || 3600) * 1000)]);
+    return d.access_token;
+  } catch (error) {
+    // Only forget the link when Spotify says it was revoked, not on a temporary network problem.
+    if (/invalid_grant|revoked/i.test(error.message || '')) await pool.query('DELETE FROM barracks_music_spotify WHERE discord_id=$1', [discordId]);
+    return null;
+  }
 }
-app.get('/api/spotify/status', auth, async (req,res) => {
-  try { res.json(await discordSpotifyConnection(req)); }
-  catch { res.status(502).json({ error: 'Could not check your Spotify connection right now.' }); }
+app.get('/auth/spotify', auth, (req, res) => {
+  if (!spotifyConfigured) return res.status(503).send('Spotify is not set up on this server yet.');
+  const state = crypto.randomBytes(24).toString('hex');
+  res.append('Set-Cookie', 'barracks_music_spotify_state=' + state + '; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=600');
+  const url = new URL('https://accounts.spotify.com/authorize');
+  url.searchParams.set('client_id', spotifyClientId); url.searchParams.set('response_type', 'code');
+  url.searchParams.set('redirect_uri', spotifyRedirect(req)); url.searchParams.set('scope', spotifyScopes);
+  url.searchParams.set('state', state);
+  res.redirect(url.toString());
 });
-app.get('/api/spotify/playlists', auth, async (req,res) => {
+app.get('/auth/spotify/callback', auth, async (req, res) => {
   try {
-    const c = await discordSpotifyConnection(req);
-    if (!c.connected) return res.json({ playlists: [], connected: false });
-    const token = await spotifyAppAccessToken();
-    if (!token) return res.json({ playlists: [], needsCredentials: true });
-    const r = await fetch('https://api.spotify.com/v1/users/' + encodeURIComponent(c.id) + '/playlists?limit=50', { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
-    if (!r.ok) return res.json({ playlists: [], error: 'Spotify did not return your playlists (HTTP ' + r.status + '). Make sure they are public.' });
-    const d = await r.json();
-    res.json({ playlists: (d.items || []).filter(Boolean).map(p => ({ id: p.id, name: p.name, image: p.images?.[0]?.url || null, tracks: p.tracks?.total ?? null, url: p.external_urls?.spotify || ('https://open.spotify.com/playlist/' + p.id) })) });
-  } catch { res.status(502).json({ error: 'Could not load Spotify playlists right now.' }); }
+    if (req.query.error) return res.redirect('/#spotify');
+    const stateCookie = (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith('barracks_music_spotify_state='))?.split('=')[1];
+    if (!req.query.code || !stateCookie || !safeEqual(stateCookie, req.query.state)) return res.status(400).send('Spotify sign-in could not be verified. Please try again.');
+    const d = await spotifyTokenRequest({ grant_type: 'authorization_code', code: String(req.query.code), redirect_uri: spotifyRedirect(req) });
+    const meResponse = await fetch('https://api.spotify.com/v1/me', { headers: { Authorization: 'Bearer ' + d.access_token }, signal: AbortSignal.timeout(10000) });
+    if (meResponse.status === 403) return res.status(403).send('Spotify says this account is not allowed to use this app yet. The site owner must add your Spotify email under User Management in the Spotify developer dashboard, then you can try again.');
+    const me = meResponse.ok ? await meResponse.json() : {};
+    await pool.query(`INSERT INTO barracks_music_spotify(discord_id, spotify_id, display_name, access_token, refresh_token, expires_at)
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (discord_id) DO UPDATE SET spotify_id=EXCLUDED.spotify_id, display_name=EXCLUDED.display_name,
+      access_token=EXCLUDED.access_token, refresh_token=EXCLUDED.refresh_token, expires_at=EXCLUDED.expires_at, connected_at=NOW()`,
+      [req.user.discord_id, me.id || '', me.display_name || me.id || 'Spotify', d.access_token, d.refresh_token, new Date(Date.now() + (d.expires_in || 3600) * 1000)]);
+    res.append('Set-Cookie', 'barracks_music_spotify_state=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+    res.redirect('/#spotify');
+  } catch (error) { res.status(400).send('Could not connect Spotify: ' + (error.message || 'unknown error')); }
 });
-app.get('/api/spotify/playlist', auth, async (req,res) => {
+app.get('/api/spotify/status', auth, async (req, res) => {
   try {
-    const data = await fetchPublicSpotifyPlaylist(String(req.query.url || ''));
-    if (!data) return res.status(400).json({ error: 'Paste a Spotify playlist link (open.spotify.com/playlist/...).' });
-    res.json(data);
-  } catch (e) { res.status(400).json({ error: e.message || 'Could not read that Spotify playlist.' }); }
+    const row = (await pool.query('SELECT spotify_id, display_name FROM barracks_music_spotify WHERE discord_id=$1', [req.user.discord_id])).rows[0];
+    res.json({ configured: spotifyConfigured, connected: Boolean(row), name: row?.display_name || null, url: row ? 'https://open.spotify.com/user/' + encodeURIComponent(row.spotify_id) : null });
+  } catch { res.status(500).json({ error: 'Could not check your Spotify connection right now.' }); }
+});
+app.post('/api/spotify/disconnect', auth, async (req, res) => {
+  try { await pool.query('DELETE FROM barracks_music_spotify WHERE discord_id=$1', [req.user.discord_id]); res.json({ ok: true }); }
+  catch { res.status(500).json({ error: 'Could not disconnect Spotify right now.' }); }
+});
+app.get('/api/spotify/playlists', auth, async (req, res) => {
+  try {
+    const token = await userSpotifyToken(req.user.discord_id);
+    if (!token) return res.json({ playlists: [], connected: false });
+    const playlists = [];
+    let next = 'https://api.spotify.com/v1/me/playlists?limit=50';
+    for (let page = 0; page < 4 && next; page++) {
+      const r = await fetch(next, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(10000) });
+      if (!r.ok) return res.json({ playlists, error: 'Spotify did not return your playlists (HTTP ' + r.status + ').' });
+      const d = await r.json();
+      for (const p of (d.items || []).filter(Boolean)) {
+        playlists.push({ id: p.id, name: p.name, image: p.images?.[0]?.url || null, tracks: p.tracks?.total ?? p.items?.total ?? null,
+          url: p.external_urls?.spotify || 'https://open.spotify.com/playlist/' + p.id, isPublic: p.public !== false, owner: p.owner?.display_name || '' });
+      }
+      next = d.next;
+    }
+    res.json({ playlists });
+  } catch { res.status(502).json({ error: 'Could not load your Spotify playlists right now.' }); }
+});
+app.get('/api/spotify/playlist', auth, async (req, res) => {
+  const link = String(req.query.url || '');
+  try {
+    const data = await fetchPublicSpotifyPlaylist(link);
+    if (data) return res.json({ ...data, source: 'public' });
+  } catch { /* private playlist or blocked: try the user's own Spotify login below */ }
+  const id = (link.match(/playlist\/([A-Za-z0-9]+)/) || [])[1];
+  if (!id) return res.status(400).json({ error: 'Paste a Spotify playlist link (open.spotify.com/playlist/...).' });
+  const token = await userSpotifyToken(req.user.discord_id);
+  if (!token) return res.status(400).json({ error: 'That playlist is private or unavailable. Connect Spotify to open your own playlists.' });
+  try {
+    const headers = { Authorization: 'Bearer ' + token };
+    const info = await fetch('https://api.spotify.com/v1/playlists/' + id + '?fields=name', { headers, signal: AbortSignal.timeout(10000) });
+    const tracks = [];
+    let next = 'https://api.spotify.com/v1/playlists/' + id + '/items?limit=100';
+    for (let page = 0; page < 2 && next; page++) {
+      const r = await fetch(next, { headers, signal: AbortSignal.timeout(10000) });
+      if (!r.ok) throw new Error('blocked');
+      const d = await r.json();
+      for (const entry of d.items || []) {
+        const item = entry?.item || entry?.track;
+        if (item && item.name && item.type !== 'episode') tracks.push({ id: item.id, title: item.name, artist: (item.artists || []).map(a => a.name).join(', ') });
+      }
+      next = d.next;
+    }
+    res.json({ name: info.ok ? (await info.json()).name : 'Spotify playlist', tracks, truncated: Boolean(next), source: 'api' });
+  } catch { res.status(400).json({ error: 'Spotify would not let this account read that playlist.' }); }
 });
 app.use((error,_req,res,_next)=>{ console.error('[Barracks Music Web]',error); res.status(500).json({error:'Something went wrong. Please try again.'}); });
 }
