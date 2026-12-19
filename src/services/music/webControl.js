@@ -79,6 +79,7 @@ export function registerMusicControlRoutes(app, client) {
       if (action !== 'play' && player?.voiceChannel && player.voiceChannel !== voiceChannelId) {
         return res.status(403).json({ error: 'Join the voice channel currently playing music to control this session.' });
       }
+      let result = {};
       switch (action) {
         case 'play':
         case 'queue':
@@ -89,6 +90,18 @@ export function registerMusicControlRoutes(app, client) {
           if (req.body?.voiceChannelId && String(req.body.voiceChannelId) !== voiceChannelId) return res.status(403).json({ error: 'You must be in the selected voice channel.' });
           await playNowQuery(client, interaction, String(req.body?.query || '').trim());
           break;
+        case 'queueMany': {
+          // Songs from a private Spotify playlist arrive as a list of "title artist" pairs and are queued one by one.
+          const items = Array.isArray(req.body?.tracks) ? req.body.tracks.slice(0, 30) : [];
+          let queued = 0, failed = 0;
+          for (const item of items) {
+            const text = (String(item?.title || '') + ' ' + String(item?.artist || '')).trim().slice(0, 200);
+            if (!text) continue;
+            try { await playQuery(client, interaction, text); queued++; } catch { failed++; }
+          }
+          result = { queued, failed };
+          break;
+        }
         case 'remove': await removeFromQueue(client, interaction, Number(req.body?.index)); break;
         case 'jump': await playQueueItemNow(client, interaction, Number(req.body?.index)); break;
         case 'pause': await pausePlayback(client, interaction); break;
@@ -101,7 +114,7 @@ export function registerMusicControlRoutes(app, client) {
         case 'leave': await leaveVoiceChannel(client, interaction); break;
         default: return res.status(400).json({ error: 'Unsupported music action.' });
       }
-      return res.json({ ok: true, state: playerState(client, guildId) });
+      return res.json({ ok: true, state: playerState(client, guildId), ...result });
     } catch (error) {
       return res.status(400).json({ error: error.message || 'Music action failed.' });
     }
