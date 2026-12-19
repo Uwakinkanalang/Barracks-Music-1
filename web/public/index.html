@@ -568,41 +568,63 @@ async function loadProfile(){
   var tracks=top(tt),artists=Object.keys(ta).sort(function(a,b){return ta[b]-ta[a]}).slice(0,5);
   $('#ptt').innerHTML=tracks.length?tracks.map(function(t){return'<div class="rw"><span><b>'+esc(t.title)+'</b> <small>'+esc(t.artist)+'</small></span><small>'+t.n+'×</small></div>'}).join(''):'No data yet';
   $('#pta').innerHTML=artists.length?artists.map(function(a){return'<div class="rw"><b>'+esc(a)+'</b><small>'+ta[a]+'×</small></div>'}).join(''):'No data yet';
-  try{var s=await api('/api/spotify/status');$('#psp').textContent=s.connected?s.name:(s.needsRelogin?'Log in again':'Not connected')}catch(e){$('#psp').textContent='Unavailable'}
+  try{var s=await api('/api/spotify/status');$('#psp').textContent=s.connected?s.name:(s.configured?'Not connected':'Not set up')}catch(e){$('#psp').textContent='Unavailable'}
 }
 $('#pspc').onclick=function(){location.hash='#spotify'};
 
 /* ---------- spotify ---------- */
-function spCard(h,p,steps,btns){return'<div class="glass spc"><div class="ic">●</div><h2>'+h+'</h2><p>'+p+'</p>'+(steps||'')+btns+'</div>'}
+var spSource='public';
+function spCard(h,p,btns){return'<div class="glass spc"><div class="ic">●</div><h2>'+h+'</h2><p>'+p+'</p>'+btns+'</div>'}
+var spPaste='<div class="bar" style="padding:0;border:0;background:none;max-width:900px;margin:18px 0 6px"><input id="spurl" placeholder="Or paste any public Spotify playlist link…"><button class="btn" id="spopen">Open playlist</button></div><div id="spdetail"></div>';
 async function loadSpotify(){
   var b=$('#spbody');b.innerHTML='<p class="note">Loading…</p>';var s;
-  try{s=await api('/api/spotify/status')}catch(e){b.innerHTML=spCard('Spotify is unavailable',esc(e.message),'','<button class="btn" id="spre">Try again</button>');return}
-  if(s.needsRelogin){b.innerHTML=spCard('Allow access to your connections','Log in again so Barracks Music can see the Spotify account linked to your Discord.','','<a class="btn pri" href="/auth/discord">Log in again</a>');return}
-  if(!s.connected){b.innerHTML=spCard('Connect Spotify','Link your Spotify account via Discord to access your playlists here.',
-    '<div class="steps"><b>How to connect:</b><div>1. Open Discord → User Settings → Connections</div><div>2. Click the Spotify icon and link your account</div><div>3. Make sure "Display on profile" is switched on</div><div>4. Come back here and press Refresh</div></div>',
-    '<div class="row"><button class="btn pri" id="spre">Refresh</button><a class="btn" href="#profile">Go to Profile</a></div>');return}
-  var h='<div class="row" style="justify-content:space-between;max-width:900px;margin-bottom:16px"><h3 style="margin:0">Spotify · '+esc(s.name)+'</h3><a class="btn sm" target="_blank" rel="noopener" href="'+esc(s.url)+'">Open on Spotify</a></div>';
-  if(!s.visible)h+='<p class="note">Tip: switch on "Display on profile" for Spotify in Discord → Connections so your playlists can be found.</p>';
-  h+='<div class="bar" style="padding:0;border:0;background:none;max-width:900px"><input id="spurl" placeholder="Paste a Spotify playlist link…"><button class="btn pri" id="spopen">Open playlist</button></div><div id="spplaylists"></div><div id="spdetail"></div>';
-  b.innerHTML=h;
+  try{s=await api('/api/spotify/status')}catch(e){b.innerHTML=spCard('Spotify is unavailable',esc(e.message),'<button class="btn" id="spre">Try again</button>');return}
+  if(!s.connected){
+    b.innerHTML=(s.configured
+      ?spCard('Connect Spotify','Log in with Spotify to see all your playlists here, including private ones. Barracks Music can only read your playlists.','<a class="btn pri" href="/auth/spotify">Connect Spotify</a>')
+      :spCard('Spotify isn\'t set up yet','The site owner needs to add Spotify keys to the server before accounts can be connected. You can still open any public playlist with a link.',''))+spPaste;
+    return}
+  b.innerHTML='<div class="row" style="justify-content:space-between;max-width:900px;margin-bottom:6px"><h3 style="margin:0">Spotify · '+esc(s.name)+'</h3><div class="row"><a class="btn sm" target="_blank" rel="noopener" href="'+esc(s.url)+'">Open on Spotify</a><button class="btn sm" id="spdis">Disconnect</button></div></div>'
+    +'<div id="spplaylists"><p class="note">Loading your playlists…</p></div>'+spPaste;
   try{var d=await api('/api/spotify/playlists'),el=$('#spplaylists');
-    if(d.playlists&&d.playlists.length){el.innerHTML='<div class="pgrid">'+d.playlists.map(function(p){return'<div class="glass pc" data-url="'+esc(p.url)+'">'+(p.image?'<img alt="" src="'+esc(p.image)+'">':'<div class="ph"></div>')+'<b>'+esc(p.name)+'</b><small>'+(p.tracks!=null?p.tracks+' tracks':'Playlist')+'</small></div>'}).join('')+'</div>'}
-    else el.innerHTML='<p class="note">'+(d.needsCredentials?'Your public playlists will show here once Spotify API keys are added to the server. You can still paste any public playlist link above.':(d.error||'No public playlists found. Paste a playlist link above to open one.'))+'</p>'}catch(e){}
+    if(d.playlists&&d.playlists.length)el.innerHTML='<div class="pgrid">'+d.playlists.map(function(p){return'<div class="glass pc" data-url="'+esc(p.url)+'">'+(p.image?'<img alt="" src="'+esc(p.image)+'">':'<div class="ph"></div>')+'<b>'+esc(p.name)+'</b><small>'+(p.tracks!=null?p.tracks+' songs':'Playlist')+(p.isPublic?'':' · 🔒 Private')+'</small></div>'}).join('')+'</div>';
+    else el.innerHTML='<p class="note">'+esc(d.error||'No playlists found on this Spotify account yet.')+'</p>'}catch(e){$('#spplaylists').innerHTML='<p class="note">'+esc(e.message)+'</p>'}
 }
 async function openSpPlaylist(url){
   var el=$('#spdetail');el.innerHTML='<p class="note">Loading playlist…</p>';spUrl=url;
-  try{var d=await api('/api/spotify/playlist?url='+encodeURIComponent(url));spTracks=d.tracks;
-    el.innerHTML='<div class="row" style="justify-content:flex-start;align-items:center;margin:22px 0 10px"><h3 style="margin:0">'+esc(d.name)+'</h3><button class="btn sm pri" id="spall">Play playlist in Discord</button><button class="btn sm" id="spq">＋ Queue all</button></div><div class="list">'
-      +d.tracks.map(function(t,i){return'<div class="item"><div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><div class="acts"><button class="btn sm" data-sp="play" data-i="'+i+'">Play in Discord</button><button class="btn sm" data-sp="queue" data-i="'+i+'">＋ Queue</button></div></div>'}).join('')+'</div>'}
+  try{var d=await api('/api/spotify/playlist?url='+encodeURIComponent(url));spTracks=d.tracks;spSource=d.source||'public';
+    el.innerHTML='<div class="row" style="justify-content:flex-start;align-items:center;margin:22px 0 10px"><h3 style="margin:0">'+esc(d.name)+'</h3><button class="btn sm pri" id="spq">Queue all songs</button><button class="btn sm" id="spall">Play now</button></div>'
+      +(d.truncated?'<p class="note">Only the first 100 songs are used.</p>':'')+'<div class="list">'
+      +d.tracks.map(function(t,i){return'<div class="item"><div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><div class="acts"><button class="btn sm" data-sp="playNow" data-i="'+i+'">Play now</button><button class="btn sm" data-sp="queue" data-i="'+i+'">＋ Queue</button></div></div>'}).join('')+'</div>';
+    el.scrollIntoView&&el.scrollIntoView({behavior:'smooth',block:'start'})}
   catch(e){el.innerHTML='<p class="note">'+esc(e.message)+'</p>'}
 }
-$('#spbody').onclick=function(e){
+/* private playlists are queued from the song list, a few at a time, so progress can be shown */
+async function queueTracks(list){
+  var s=sel();if(!s.guildId){toast('No server selected.');return}
+  list=list.slice(0,100);var done=0,failed=0;
+  for(var i=0;i<list.length;i+=25){
+    toast('Adding songs to the queue… '+Math.min(i+25,list.length)+' of '+list.length);
+    try{var d=await api('/api/player/control',{method:'POST',body:JSON.stringify({bot:s.bot,guildId:s.guildId,action:'queueMany',tracks:list.slice(i,i+25)})});
+      done+=d.queued||0;failed+=d.failed||0;if(d.state){applyState(d.state);draw()}}catch(e){toast(e.message);return}
+  }
+  toast('Queued '+done+' song'+(done===1?'':'s')+(failed?' ('+failed+' skipped as duplicates or not found)':'')+'.');
+}
+async function spQueueAll(){if(spSource==='public')queueAll(spUrl);else queueTracks(spTracks)}
+async function spPlayNow(){
+  if(spSource==='public'){control('playNow',{query:spUrl});return}
+  if(!spTracks.length)return;
+  await control('playNow',{query:spTracks[0].title+' '+spTracks[0].artist});
+  if(spTracks.length>1)queueTracks(spTracks.slice(1));
+}
+$('#spbody').onclick=async function(e){
   if(e.target.closest('#spre')){loadSpotify();return}
+  if(e.target.closest('#spdis')){try{await api('/api/spotify/disconnect',{method:'POST'});toast('Spotify disconnected.');loadSpotify()}catch(err){toast(err.message)}return}
   if(e.target.closest('#spopen')){var u=$('#spurl').value.trim();if(u)openSpPlaylist(u);return}
   var pc=e.target.closest('[data-url]');if(pc){openSpPlaylist(pc.dataset.url);return}
-  if(e.target.closest('#spall')){control('playNow',{query:spUrl});return}
-  if(e.target.closest('#spq')){control('queue',{query:spUrl});return}
-  var b=e.target.closest('[data-sp]');if(b){var t=spTracks[Number(b.dataset.i)];control(b.dataset.sp==='play'?'playNow':'queue',{query:t.title+' '+t.artist})}};
+  if(e.target.closest('#spall')){spPlayNow();return}
+  if(e.target.closest('#spq')){spQueueAll();return}
+  var b=e.target.closest('[data-sp]');if(b){var t=spTracks[Number(b.dataset.i)];control(b.dataset.sp,{query:t.title+' '+t.artist})}};
 
 /* ---------- live lyrics ---------- */
 var L={key:'',lines:null,plain:null,state:'idle',idx:-1,lastCur:null,cache:{}};
