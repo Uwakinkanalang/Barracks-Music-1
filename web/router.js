@@ -224,20 +224,53 @@ app.get('/api/music/search', async (req,res,next) => {
   } catch(error) { next(error); }
 });
 app.get('/api/me', auth, (req,res) => res.json({ id:req.user.discord_id, username:req.user.global_name || req.user.username, avatar:req.user.avatar ? 'https://cdn.discordapp.com/avatars/'+req.user.discord_id+'/'+req.user.avatar+'.png?size=128' : null, createdAt:req.user.created_at }));
+// Which of the user's servers actually have Barracks Music and/or B-Bot installed (cached briefly).
+const presenceCache = new Map();
+async function botInGuild(bot, guildId) {
+  const key = bot + ':' + guildId, hit = presenceCache.get(key);
+  if (hit && hit.expires > Date.now()) return hit.present;
+  try {
+    await callBotApi(bot, '/internal/music/channels?guildId=' + encodeURIComponent(guildId), { signal: AbortSignal.timeout(8000) });
+    presenceCache.set(key, { present: true, expires: Date.now() + 10 * 60 * 1000 });
+    return true;
+  } catch (error) {
+    // A clear "not available" answer is final. A timeout or network error is only a guess, so it is not cached.
+    if (/not available|invalid server/i.test(error?.message || '')) presenceCache.set(key, { present: false, expires: Date.now() + 2 * 60 * 1000 });
+    return false;
+  }
+}
+async function guildsWithBots(req) {
+  const guilds = await fetchUserGuilds(req);
+  if (!guilds) return null;
+  const list = guilds.slice(0, 100), found = [];
+  let next = 0;
+  async function worker() {
+    while (next < list.length) {
+      const index = next++, g = list[index];
+      const [music, bbot] = await Promise.all([botInGuild('music', g.id), botInGuild('bbot', g.id)]);
+      const bots = [];
+      if (music) bots.push('music');
+      if (bbot) bots.push('bbot');
+      if (bots.length) found.push({ index, id: g.id, name: g.name, icon: g.icon, bots });
+    }
+  }
+  await Promise.all(Array.from({ length: 6 }, worker));
+  return found.sort((x, y) => x.index - y.index).map(({ index, ...g }) => g);
+}
 app.get('/api/guilds', auth, async (req,res,next) => {
   try {
-    const guilds=await fetchUserGuilds(req);
+    const guilds=await guildsWithBots(req);
     if(!guilds) return res.status(502).json({error:'Could not load your Discord servers.'});
-    res.json(guilds.map(g=>({id:g.id,name:g.name,icon:g.icon})));
+    res.json(guilds);
   } catch(e){next(e);}
 });
 // Finds servers where a bot is playing right now, so the website can attach to a session started in Discord.
 app.get('/api/player/active', auth, async (req,res,next) => {
   try {
-    const guilds=await fetchUserGuilds(req);
+    const guilds=await guildsWithBots(req);
     if(!guilds) return res.status(502).json({error:'Could not load your Discord servers.'});
     const found=[];
-    await Promise.all(guilds.slice(0,60).flatMap(g=>['music','bbot'].map(async bot=>{
+    await Promise.all(guilds.flatMap(g=>g.bots.map(async bot=>{
       try {
         const state=await callBotApi(bot,'/internal/music/state?guildId='+encodeURIComponent(g.id));
         if(state.connected||state.current) found.push({bot,guildId:g.id,guildName:g.name,title:state.current?.title||null,paused:Boolean(state.paused)});
