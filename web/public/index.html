@@ -248,7 +248,7 @@ body{font-size:14px}main.site{width:calc(100% - 24px);padding:24px 0 60px}.hero{
 var $=function(s){return document.querySelector(s)},$$=function(s){return Array.prototype.slice.call(document.querySelectorAll(s))};
 var esc=function(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})};
 var BOTS=[{id:'music',name:'Barracks Music',main:true},{id:'bbot',name:'B-Bot'}];
-var me=null,st=null,ok=true,bot='music',pls=[],chNames={},results=[],plTracks=[],liked=[],likedSet={},hist=[],spTracks=[],spUrl='',tTimer,lastDKey='',picked=false;
+var me=null,st=null,ok=true,bot='music',pls=[],chNames={},results=[],plTracks=[],liked=[],likedSet={},hist=[],spTracks=[],spUrl='',tTimer,lastDKey='',picked=false,noBotServers=false;
 function toast(m){var t=$('#toast');t.textContent=m;t.classList.remove('hide');clearTimeout(tTimer);tTimer=setTimeout(function(){t.classList.add('hide')},3500)}
 async function api(u,o){o=o||{};var r=await fetch(u,Object.assign({},o,{headers:Object.assign({'Content-Type':'application/json'},o.headers||{})}));var t=await r.text(),d={};try{d=t?JSON.parse(t):{}}catch(e){}
   if(!r.ok)throw new Error(d.error||'Request failed ('+r.status+')');return d}
@@ -306,20 +306,24 @@ async function init(){
 }
 async function loadGuilds(){
   var g=[],s=$('#guild');
-  try{g=await api('/api/guilds');g.forEach(function(x){var o=document.createElement('option');o.value=x.id;o.textContent=x.name;s.appendChild(o)})}catch(e){toast(e.message);return}
-  if(!g.length){s.innerHTML='<option value="">No servers found</option>';return}
+  try{g=await api('/api/guilds');g.forEach(function(x){var o=document.createElement('option');o.value=x.id;o.textContent=x.name;o.dataset.bots=(x.bots||[]).join(',');s.appendChild(o)})}catch(e){toast(e.message);return}
+  if(!g.length){noBotServers=true;s.innerHTML='<option value="">No servers found</option>';draw();return}
   await discover(true);
   if(!picked)await autoPick();
 }
 /* choose the server automatically: remembered one first, then the first server the selected bot is in */
 async function autoPick(){
-  var ids=$$('#guild option').map(function(o){return o.value}).filter(Boolean),last='';
-  try{last=localStorage.getItem('bm_guild_'+bot)||''}catch(e){}
-  if(last&&ids.indexOf(last)>-1){ids.splice(ids.indexOf(last),1);ids.unshift(last)}
-  for(var i=0;i<Math.min(ids.length,8);i++){
-    try{await api('/api/player/channels?bot='+bot+'&guildId='+ids[i]);$('#guild').value=ids[i];pick();return}catch(e){}
-  }
-  if(ids.length){$('#guild').value=ids[0];pick()}
+  /* only servers where the selected bot is installed; the server also tells us which bots are in each one */
+  var opts=$$('#guild option').filter(function(o){return o.value});
+  var has=function(b){return opts.filter(function(o){return(o.dataset.bots||'').split(',').indexOf(b)>-1})};
+  var list=has(bot);
+  if(!list.length){var other=bot==='music'?'bbot':'music';
+    if(has(other).length){bot=other;drawMenu();list=has(bot);toast('That bot isn\'t in any of your servers, so I switched to '+BOTS.filter(function(x){return x.id===bot})[0].name+'.')}}
+  if(!list.length){noBotServers=true;st=null;$('#guild').value='';draw();return}
+  noBotServers=false;
+  var last='';try{last=localStorage.getItem('bm_guild_'+bot)||''}catch(e){}
+  var chosen=list.filter(function(o){return o.value===last})[0]||list[0];
+  $('#guild').value=chosen.value;pick();
 }
 async function discover(first){
   if(!me||(st&&st.connected&&sel().guildId))return;
@@ -417,7 +421,7 @@ function draw(){
   $('#live').classList.toggle('hide',!c);
   if(c){$('#lt').textContent=c.title;$('#lg').textContent=c.artist+' · '+(st.paused?'Paused':'Playing')+' in '+g;$('#lcv').style.backgroundImage=artOf(c)?'url('+artOf(c)+')':''}
   $('#lib-empty').classList.toggle('hide',!!c||results.length>0||W.active);
-  $('#emsg').textContent=g?'Join a voice channel in '+g+' to get started, or search above and play songs right here in your browser.':'Search above and play songs right here in your browser.';
+  $('#emsg').textContent=noBotServers?'Barracks Music and B-Bot aren\'t in any of your servers yet. Add a bot to a server you manage, then refresh this page. You can still search and play songs right here in your browser.':g?'Join a voice channel in '+g+' to get started, or search above and play songs right here in your browser.':'Search above and play songs right here in your browser.';
   var q=(st&&Array.isArray(st.queue)?st.queue:[]);$('#qh').textContent='Queue · '+q.length+' song'+(q.length===1?'':'s');
   $('#queue').innerHTML=q.length?q.map(function(t,i){return'<div class="item">'+im(artOf(t))+'<div class="t"><b>'+esc(t.title)+'</b><small>'+esc(t.artist)+'</small></div><small>'+fmt(t.duration)+'</small><button class="btn sm" data-rm="'+(i+1)+'">Remove</button></div>'}).join(''):'<p class="note">The Discord queue is empty. Search for a song and choose Add to Queue.</p>';
   $('#o-g').textContent=g||'None';$('#o-b').textContent=BOTS.filter(function(b){return b.id===bot})[0].name;
